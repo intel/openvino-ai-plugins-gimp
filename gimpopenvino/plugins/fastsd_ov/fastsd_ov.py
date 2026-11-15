@@ -841,6 +841,15 @@ class FastSDPlugin(Gimp.PlugIn):
                             "Error : SANA Sprint models needs 2 inference steps, please set it in the options.",
                         )
                         return
+                if "iris" in self.model_path:
+                    height = int(self.height_combo.get_active_text())
+                    width = int(self.width_combo.get_active_text())
+                    if height != 1024 or width != 1024:
+                        show_error_dialog(
+                                        dialog,
+                                        "Error : Iris model needs 1024x1024 dimensions, please set it in the options.",
+                                        )
+                        return
 
                 self.update_gen_settings(sd_option_cache)
 
