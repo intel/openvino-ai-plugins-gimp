@@ -231,6 +231,7 @@ class LCMTextToImage:
                         self.pipeline = get_flux_klein_pipeline(
                             self.ov_model_id,
                             use_local_model,
+                            device=self.device,
                         )
                     elif self._is_iris_model():
                         print("Loading OpenVINO Iris Turbo pipeline (No VAE)")

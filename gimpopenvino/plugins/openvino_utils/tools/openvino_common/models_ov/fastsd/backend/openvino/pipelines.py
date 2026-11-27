@@ -125,12 +125,13 @@ def get_ov_diffusion_pipeline(
 def get_flux_klein_pipeline(
     model_id: str,
     use_local_model: bool = False,
+    device: str = "CPU",
 ) -> OVFlux2KleinPipeline:
     pipeline = OVFlux2KleinPipeline.from_pretrained(
         model_id,
         local_files_only=use_local_model,
         ov_config={"CACHE_DIR": ""},
-        device=DEVICE.upper(),
+        device=device.upper(),
     )
     return pipeline
 
