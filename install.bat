@@ -123,12 +123,14 @@ cd /d "%current_dir%"
 exit /b 1
 
 REM Look for gimp-<major.minor>.exe in the default GIMP 3 install folders
-REM (all users and current user) and set GIMP_VERSION to the newest one found.
+REM (all users and current user) and for the Microsoft Store package,
+REM and set GIMP_VERSION to the newest one found.
 :detect_gimp_version
 set "GIMP_VERSION="
 for %%p in ("%ProgramFiles%\GIMP 3\bin" "%LOCALAPPDATA%\Programs\GIMP 3\bin") do (
     for %%f in ("%%~p\gimp-3.*.exe") do call :check_gimp_exe "%%~nf"
 )
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -NonInteractive -Command "Get-AppxPackage -Name 'GIMP.*' | ForEach-Object { $v = [version]$_.Version; 'gimp-' + $v.Major + '.' + $v.Minor }" 2^>nul`) do call :check_gimp_exe "%%v"
 goto :eof
 
 :check_gimp_exe
