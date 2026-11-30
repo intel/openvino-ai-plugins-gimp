@@ -57,7 +57,8 @@ REM Remove the trailing backslash
 set script_dir=%script_dir:~0,-1%
 
 REM Get the current working directory
-set current_dir=%cd%
+set "current_dir=%cd%"
+set VENV_ACTIVE=0
 
 REM Compare the directories
 if /i "%script_dir%"=="%current_dir%" (
@@ -70,36 +71,56 @@ if /i "%script_dir%"=="%current_dir%" (
 echo **** openvino-ai-plugins-gimp Setup started **** 
 
 REM Create a virtual environment
-call "python" -m venv gimpenv3
+call "python" -m venv gimpenv3 || (set "FAIL_MSG=Could not create the Python virtual environment gimpenv3" & goto fail)
 
+if not exist "gimpenv3\Scripts\activate.bat" (set "FAIL_MSG=Could not find gimpenv3\Scripts\activate.bat" & goto fail)
 call "gimpenv3\Scripts\activate"
+set VENV_ACTIVE=1
 
 REM Install required packages
-pip install wmi
-pip install "%~dp0\."
+pip install wmi || (set "FAIL_MSG=Could not install the wmi Python package" & goto fail)
+pip install "%~dp0\." || (set "FAIL_MSG=Could not install the openvino-ai-plugins-gimp Python package" & goto fail)
 
 REM post install steps:
-python -c "from gimpopenvino import install_utils; install_utils.complete_install(repo_weights_dir=r'%script_dir%\weights')"
+python -c "from gimpopenvino import install_utils; install_utils.complete_install(repo_weights_dir=r'%script_dir%\weights')" || (set "FAIL_MSG=Post-installation setup failed" & goto fail)
 
 echo **** openvino-ai-plugins-gimp Setup Ended ****
 call deactivate
+set VENV_ACTIVE=0
 rem cls
-echo.   
+echo.
 REM copy to gimp plugin dir
+REM robocopy exit codes 0-7 mean success, 8 and above mean at least one copy failed.
 echo Installing plugin in "%PLUGIN_DIR%"
-for /d %%d in (openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov ) do ( robocopy "gimpenv3\Lib\site-packages\gimpopenvino\plugins\%%d" "%PLUGIN_DIR%\%%d" /mir /NFL /NDL /NJH /NJS /nc /ns /np )
+set COPY_FAILED=0
+for /d %%d in (openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov ) do (
+    robocopy "gimpenv3\Lib\site-packages\gimpopenvino\plugins\%%d" "%PLUGIN_DIR%\%%d" /mir /NFL /NDL /NJH /NJS /nc /ns /np
+    if errorlevel 8 (
+        echo ERROR: Could not copy the %%d plugin to "%PLUGIN_DIR%"
+        set COPY_FAILED=1
+    )
+)
+if %COPY_FAILED% EQU 1 (set "FAIL_MSG=Could not copy the plugins to %PLUGIN_DIR%" & goto fail)
 
 echo *** openvino-ai-plugins-gimp Installed ***
-echo.    
+echo.
 
 if %MODEL_SETUP% EQU 1 (
     echo **** OpenVINO MODEL SETUP STARTED ****
-    gimpenv3\Scripts\python.exe "%~dp0\model_setup.py"
+    gimpenv3\Scripts\python.exe "%~dp0\model_setup.py" || (set "FAIL_MSG=Model setup failed" & goto fail)
 )
 
 REM return to the directory where we started.
-cd %current_dir%
-exit /b
+cd /d "%current_dir%"
+exit /b 0
+
+REM Print FAIL_MSG, clean up and exit with an error.
+:fail
+echo ERROR: %FAIL_MSG%
+echo **** openvino-ai-plugins-gimp installation FAILED ****
+if %VENV_ACTIVE% EQU 1 call deactivate
+cd /d "%current_dir%"
+exit /b 1
 
 REM Look for gimp-<major.minor>.exe in the default GIMP 3 install folders
 REM (all users and current user) and set GIMP_VERSION to the newest one found.

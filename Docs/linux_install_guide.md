@@ -7,7 +7,7 @@ You can install the plugins on Linux in two ways:
 
 The plugins work with GIMP 3.0 and later 3.x releases; the manual steps below build the latest release, GIMP 3.2.8. The manual steps are tested on Ubuntu 24.04 on x86_64. Flatpak builds of GIMP are not supported.
 
-# Snap Installation
+## Snap Installation
 
 For Linux distributions that support snaps (e.g. Ubuntu), install the plugins and connect them to the GIMP snap with these commands:
 ```sh
@@ -18,7 +18,7 @@ sudo snap connect gimp:gimp-plugins openvino-ai-plugins-gimp:gimp-plugins
 ```
 See the [snap README](https://github.com/canonical/openvino-ai-plugins-gimp-snap/blob/main/README.md) for more details, including how models are downloaded.
 
-# Building and installing the plugins manually
+## Building and installing the plugins manually
 
 The steps below build GIMP 3.2.8 from source. If your distribution already packages GIMP 3.0 or newer (for example, Ubuntu 26.04 ships GIMP 3.2 in `apt`), you can install that instead of building it:
 ```sh
@@ -26,7 +26,7 @@ sudo apt install -y gimp git python3-venv rsync
 ```
 then skip to [Install Plugins](#install-plugins). A packaged GIMP doesn't need the launcher script in [Start GIMP](#start-gimp); start it as usual. The install script detects your GIMP version and copies the plugins into that version's plugin folder, e.g. `~/.config/GIMP/3.2/plug-ins` (see [GIMP versions](#gimp-versions)).
 
-## Build GIMP
+### Build GIMP
 1. Create a directory where you will download and build the GIMP sources. The plugin repo and its Python virtual environment will also live here.
     ```sh
     mkdir -p $HOME/GIMP
@@ -73,7 +73,7 @@ then skip to [Install Plugins](#install-plugins). A packaged GIMP doesn't need t
 
 > **Note:** The `x86_64-linux-gnu` paths here and below are for 64-bit Intel/AMD systems. On other architectures, use the matching multiarch directory (run `gcc -print-multiarch` to find it).
 
-## GPU and NPU drivers
+### GPU and NPU drivers
 The plugins always run on the CPU. To also run them on an Intel GPU or NPU, install the drivers OpenVINO needs **before** installing the plugins; the install script records which devices are available. The Linux kernel already includes the GPU and NPU kernel drivers, but OpenVINO also needs these user-space drivers, which are not installed by default.
 
 * **GPU** (Intel Arc and integrated Intel graphics): install the Intel GPU compute runtime (OpenCL and Level Zero):
@@ -91,7 +91,7 @@ $HOME/GIMP/gimpenv3/bin/python3 -c "import openvino as ov; print(ov.Core().avail
 ```
 This should print e.g. `['CPU', 'GPU', 'NPU']`. If you install or update GPU or NPU drivers after installing the plugins, re-run the install script (see [Updating](#updating)) so the plugins pick up the new devices.
 
-## Install Plugins
+### Install Plugins
 1. Clone this repo into the same directory
    ```sh
    mkdir -p $HOME/GIMP
@@ -109,14 +109,14 @@ This should print e.g. `['CPU', 'GPU', 'NPU']`. If you install or update GPU or 
 
 > **Important:** The script creates the virtual environment in the directory you run it from, and the plugins record that location. Always run it from `$HOME/GIMP`, and don't move or rename `gimpenv3` or the repo afterwards. If you do, re-run the install script.
 
-### Downloading more models later
+#### Downloading more models later
 To add Stable Diffusion models at any time, run the model downloader again:
 ```sh
 $HOME/GIMP/gimpenv3/bin/python3 $HOME/GIMP/openvino-ai-plugins-gimp/model_setup.py
 ```
-Models are stored in `~/openvino-ai-plugins-gimp`. To store them somewhere else, set the `GIMP_OPENVINO_MODELS_PATH` environment variable before installing and when starting GIMP.
+Models are stored in `~/openvino-ai-plugins-gimp`. This is a separate folder from the repo you cloned into `$HOME/GIMP/openvino-ai-plugins-gimp`; it holds only the models (in `weights`) and temporary download files (in `mms_tmp`), and is kept when you update or reinstall the plugins. To store models somewhere else, set the `GIMP_OPENVINO_MODELS_PATH` environment variable before installing and when starting GIMP.
 
-## Start GIMP
+### Start GIMP
 A GIMP built from source in `/usr/local` needs these environment variables **every time it starts**, so put them in a small launcher script:
 ```sh
 cat > $HOME/GIMP/run-gimp.sh << 'EOF'
@@ -129,7 +129,7 @@ chmod +x $HOME/GIMP/run-gimp.sh
 ```
 Start GIMP with `$HOME/GIMP/run-gimp.sh`. A GIMP started from the desktop app menu won't have these variables set, unless the menu entry runs this script.
 
-## Verify Installation
+### Verify Installation
 Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Semantic Segmentation, Super Resolution, Stable Diffusion and FastSD.
 
 If the menu is missing:
@@ -139,7 +139,7 @@ If the menu is missing:
 
 If GPU or NPU is missing from a plugin's device list, see [GPU and NPU drivers](#gpu-and-npu-drivers).
 
-## GIMP versions
+### GIMP versions
 GIMP reads user plugins from a folder named after its major.minor version, for example `~/.config/GIMP/3.0/plug-ins` for GIMP 3.0.x and `~/.config/GIMP/3.2/plug-ins` for GIMP 3.2.x. The install script finds the installed GIMP version by looking for `gimp-3.x` programs in your `PATH`, `/usr/local/bin` and `/usr/bin`, and picks the newest one. If it can't find GIMP, it assumes 3.2.
 
 To install for a specific version, or for several versions side by side, pass `--gimp-version`:
@@ -149,7 +149,7 @@ cd $HOME/GIMP
 ```
 When you upgrade GIMP to a new minor version (e.g. 3.0 to 3.2), re-run the install script so the plugins are copied to the new version's folder.
 
-## Updating
+### Updating
 ```sh
 cd $HOME/GIMP/openvino-ai-plugins-gimp
 git pull
@@ -158,10 +158,11 @@ cd $HOME/GIMP
 ```
 Models you already downloaded are kept.
 
-## Uninstalling
+### Uninstalling
 ```sh
 GIMP_VER=3.2   # the GIMP version the plugins were installed for
 rm -rf $HOME/.config/GIMP/$GIMP_VER/plug-ins/{openvino_utils,semseg_ov,stable_diffusion_ov,superresolution_ov,fastsd_ov}
 rm -rf $HOME/GIMP/gimpenv3
-rm -rf $HOME/openvino-ai-plugins-gimp   # downloaded models
+rm -rf $HOME/openvino-ai-plugins-gimp   # downloaded models (not the cloned repo)
 ```
+The last command deletes the models folder, not the repo in `$HOME/GIMP/openvino-ai-plugins-gimp`. If you set `GIMP_OPENVINO_MODELS_PATH`, delete that folder instead. To remove the repo too, also run `rm -rf $HOME/GIMP/openvino-ai-plugins-gimp`.

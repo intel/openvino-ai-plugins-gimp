@@ -115,11 +115,17 @@ echo "**** openvino-ai-plugins-gimp Setup Ended ****"
 # Deactivate the virtual environment
 deactivate
 
+# Ask the venv's Python where the package was installed, rather than globbing
+# lib/python*/site-packages, which can match more than one Python version.
+plugin_src="$(gimpenv3/bin/python3 -I -c 'import os, gimpopenvino; print(os.path.join(os.path.dirname(gimpopenvino.__file__), "plugins"))')" \
+    || fail "Could not find the installed gimpopenvino package in gimpenv3"
+[[ -d "$plugin_src" ]] || fail "Plugin folder $plugin_src does not exist"
+
 # Copy to GIMP plugin dir
 echo "Installing plugin in $PLUGIN_DIR"
 for d in openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov; do
     mkdir -p "$PLUGIN_DIR/$d"
-    rsync -a gimpenv3/lib/python*/site-packages/gimpopenvino/plugins/"$d" "$PLUGIN_DIR/." || fail "Could not copy the $d plugin to $PLUGIN_DIR"
+    rsync -a "$plugin_src/$d" "$PLUGIN_DIR/." || fail "Could not copy the $d plugin to $PLUGIN_DIR"
 done
 echo "*** openvino-ai-plugins-gimp Installed ***"
 
