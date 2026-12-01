@@ -62,6 +62,12 @@
     "repo": "OpenVINO/FLUX.1-schnell-int4-ov",
     "defaults": {"steps": 4, "guidance": 0.0, "max_guidance": 1.0, "negative_prompt": false}
   },
+  "z_image_turbo": {
+    "name": "Z-Image-Turbo [FP16]",
+    "repo": "Tongyi-MAI/Z-Image-Turbo",
+    "exclude": ["assets/*"],
+    "defaults": {"width": 1024, "height": 1024, "steps": 9, "guidance": 0.0, "max_guidance": 0.0, "negative_prompt": false}
+  },
   "flux_2_klein_4b": {
   "name": "FLUX.2 Klein 4B [FP16]",
   "repo": "black-forest-labs/FLUX.2-klein-4B",

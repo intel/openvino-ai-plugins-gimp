@@ -46,6 +46,16 @@ After installation, open **Layer → OpenVINO-AI-Plugins → Stable Diffusion** 
 
 For other models, start with **Advanced Settings** off to use their presets: SD 1.5 LCM uses four steps and SDXL Turbo uses two. When you generate with advanced settings on, the dialog remembers your steps and guidance for that model without applying them to other models.
 
+### Z-Image-Turbo
+
+Install this text-to-image model from **Model Manager** or `python model_setup.py`. The installer downloads the original Diffusers checkpoint and converts it to FP16 locally. The size below is for the source only: allow additional disk space for the export and compilation cache. OpenVINO GenAI 2026.4 or newer is required.
+
+| Select in Model Manager | Model ID | Source download | Size | Steps | Guidance |
+| --- | --- | --- | --- | --- | --- |
+| Z-Image-Turbo [FP16] | `z_image_turbo` | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), about 33 GB | 1024 x 1024 | 9 | 0.0 |
+
+Open **Stable Diffusion** on a layer without a mask, select the installed model, and click **Load Models**. Turbo is distilled for unguided generation and does not use a negative prompt.
+
 ### If installation or startup fails
 
 - GenAI models are downloaded, converted if necessary, and compiled in a temporary directory. The finished model is moved into place only after success. If an install fails, read the details in the **Model** window (or the `model_setup.py` terminal output), correct the problem, and retry. A failed or cancelled GenAI install does not replace a previous export.

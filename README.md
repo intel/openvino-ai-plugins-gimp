@@ -18,6 +18,7 @@
     * SD 3.5 Medium Turbo
     * FLUX.1 Schnell [INT4]
     * [FLUX.2 Klein 4B [FP16]](./Docs/GIMP_StableDiffusion_Usage.md#flux-text-to-image-models)
+    * [Z-Image-Turbo [FP16]](./Docs/GIMP_StableDiffusion_Usage.md#z-image-turbo)
     * [Other locally exported OpenVINO GenAI image models](./Docs/GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model)
     
 4. [FastSD](https://github.com/rupeshs/fastsdcpu) 

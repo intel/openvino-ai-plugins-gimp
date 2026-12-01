@@ -76,6 +76,16 @@ class GenAIModelsTests(unittest.TestCase):
         self.pipe.generate.assert_called_with("a tree", negative_prompt="fog", rng_seed=17,
                                               num_inference_steps=3, guidance_scale=5.0, width=128, height=64)
 
+    def test_z_image_turbo_is_unguided(self):
+        model = registry.catalog_model(self.weights, "z_image_turbo")
+        snapshot(model.path, "ZImagePipeline", True)
+        engine = GenAIEngine(model, ["CPU"] * 3)
+        engine("a tree", negative_prompt="ignored")
+        self.pipe.generate.assert_called_with("a tree", num_inference_steps=9, guidance_scale=0.0,
+                                              width=1024, height=1024)
+        with self.assertRaises(ValueError):
+            engine("a tree", guidance_scale=0.5)
+
     def test_local_export_needs_no_marker_and_inpaint_uses_mask_and_strength(self):
         path = self.weights / "user" / "My Export"
         snapshot(path, "FluxFillPipeline", True)
