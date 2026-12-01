@@ -1,0 +1,65 @@
+{
+  "sd_1.5_square_lcm": {
+    "name": "Stable Diffusion 1.5 LCM [Square] [FP16]",
+    "path": "stable-diffusion-1.5/square_lcm",
+    "install_id": "sd_15_LCM",
+    "repo": "SimianLuo/LCM_Dreamshaper_v7",
+    "exclude": ["*.py", "*.png", "LCM_Dreamshaper_v7_4k.safetensors", "*.onnx_data", "*.onnx"],
+    "split_devices": true,
+    "defaults": {"width": 512, "height": 512, "steps": 4, "guidance": 7.5, "negative_prompt": false}
+  },
+  "sdxl_base_1.0_square": {
+    "name": "Stable Diffusion XL Base 1.0 [Square] [FP16]",
+    "path": "stable-diffusion-xl/square_base",
+    "install_id": "sdxl_base",
+    "repo": "stabilityai/stable-diffusion-xl-base-1.0",
+    "exclude": ["*.msgpack", "*.fp16.safetensors", "*.bin", "*.xml", "*.onnx", "*.onnx_data", "*.png", "sd_xl_base_1.0.safetensors", "sd_xl_base_1.0_0.9vae.safetensors", "sd_xl_offset_example-lora_1.0.safetensors"],
+    "split_devices": true,
+    "exclude_npu": ["3720"],
+    "defaults": {"width": 1024, "height": 1024, "steps": 20, "guidance": 7.5}
+  },
+  "sdxl_turbo_square": {
+    "name": "Stable Diffusion XL Turbo [Square] [FP16]",
+    "path": "stable-diffusion-xl/square_turbo",
+    "install_id": "sdxl_turbo",
+    "repo": "stabilityai/sdxl-turbo",
+    "exclude": ["*.msgpack", "*.fp16.safetensors", "*.bin", "*.xml", "*.onnx", "*.onnx_data", "*.png", "*.jpg", "sd_xl_turbo_1.0.safetensors", "sd_xl_turbo_1.0_fp16.safetensors"],
+    "split_devices": true,
+    "exclude_npu": ["3720"],
+    "defaults": {"width": 512, "height": 512, "steps": 2, "guidance": 0.1, "max_guidance": 1.0, "negative_prompt": false}
+  },
+  "sd_3.0_med_diffuser_square": {
+    "name": "Stable Diffusion 3.0 Medium Diffusers [Square]",
+    "path": "stable-diffusion-3.0-medium/square_diffusers",
+    "split_devices": true,
+    "exclude_npu": ["3720"],
+    "defaults": {"width": 512, "height": 512, "steps": 20, "guidance": 7.5}
+  },
+  "sd_3.5_med_turbo_square": {
+    "name": "Stable Diffusion 3.5 Medium Turbo [Square]",
+    "path": "stable-diffusion-3.5-medium/square_turbo",
+    "split_devices": true,
+    "exclude_npu": ["3720"],
+    "defaults": {"width": 512, "height": 512, "steps": 6, "guidance": 0.8, "max_guidance": 1.0, "negative_prompt": false}
+  },
+  "sd_1.5_inpainting": {
+    "name": "Stable Diffusion 1.5 [Inpainting] [FP16]",
+    "path": "stable-diffusion-1.5/inpainting",
+    "install_id": "sd_15_inpainting",
+    "repo": "stable-diffusion-v1-5/stable-diffusion-inpainting",
+    "kind": "inpainting",
+    "defaults": {"steps": 20, "guidance": 7.5}
+  },
+  "sdxl_inpainting": {
+    "name": "Stable Diffusion XL [Inpainting] [FP16]",
+    "path": "stable-diffusion-xl/inpainting",
+    "repo": "diffusers/stable-diffusion-xl-1.0-inpainting-0.1",
+    "kind": "inpainting",
+    "defaults": {"steps": 20, "guidance": 7.5}
+  },
+  "flux_1_schnell_int4": {
+    "name": "FLUX.1 Schnell [INT4]",
+    "repo": "OpenVINO/FLUX.1-schnell-int4-ov",
+    "defaults": {"steps": 4, "guidance": 0.0, "max_guidance": 1.0, "negative_prompt": false}
+  }
+}

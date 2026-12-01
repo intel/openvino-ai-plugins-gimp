@@ -53,13 +53,7 @@ optimum-cli export openvino --model tensorart/stable-diffusion-3.5-medium-turbo 
 
 ### Model Installation
 
-After the above models are created, create a file called  `install_info.json` inside the square_turbo & square_diffusers directory. This will ensure that the GIMP plugin will recognize this as a valid model. It should contain the following text:
-```
-{
-    "hf_repo_id": "none",
-    "hf_commit_id": "none"
-}
-```
+Reopen the Stable Diffusion dialog after the export completes. The plugin recognizes these directories by their GenAI export; you do not need to create `install_info.json`. See [Adding a GenAI image model](./GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model) for using other export directories.
 
 Verify that the copied files and directory structure looks as follows:
 

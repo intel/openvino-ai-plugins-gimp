@@ -33,6 +33,26 @@ After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now star
 
 
 
+## Adding a GenAI image model
+
+**Already have an OpenVINO export?** Place the entire exported folder under your configured `weights` directory, for example `weights/stable-diffusion-ov/my-model/`. Keep `model_index.json`, the scheduler, tokenizers and component IR files together. Reopen the Stable Diffusion dialog. No catalog entry or `install_info.json` is needed. A raw Diffusers checkout, a standalone `.safetensors` file, or an export the installed OpenVINO GenAI cannot open is not a runnable model. Inpainting entries appear when the active layer has a mask.
+
+**To offer a model in the installer**, add one entry to [genai_models.json](../gimpopenvino/plugins/openvino_utils/tools/genai_models.json). For example:
+
+```json
+"flux_1_schnell_int4": {
+  "name": "FLUX.1 Schnell [INT4]",
+  "repo": "OpenVINO/FLUX.1-schnell-int4-ov",
+  "defaults": {"steps": 4, "guidance": 0.0, "max_guidance": 1.0, "negative_prompt": false}
+}
+```
+
+Use a unique lowercase ID. By default it is also the install ID and the directory name under `weights/stable-diffusion-ov`. Use `install_id` and `path` to preserve an existing installation. `exclude` lists optional download globs; do not exclude the XML or BIN files of a pre-exported repo. Omit `repo` for local-only entries. `kind` can explicitly select `inpainting` or `text-to-image` when the export class name is ambiguous.
+
+Both `model_setup.py` and the GIMP Model Manager use this catalog. They use exported IR directly or convert a Diffusers repo with Optimum, compile for the default device, and publish the finished model. Generation settings come from GenAI unless overridden in `defaults`. New entries use GPU if present, otherwise CPU; use `split_devices` (and, if needed, `exclude_npu`) only for models tested with mixed-device inference. Restart GIMP after installing a new plug-in version.
+
+To check a model without opening GIMP, run `python testcases/StableDiffusion/stable_diffusion_engine_tc.py --list` in the installed environment, then `python testcases/StableDiffusion/stable_diffusion_engine_tc.py -m MODEL_ID -d CPU -niter 1 -si`. For inpainting also supply `--init-image` and `--mask-image`.
+
 ## Execute Stable-Diffusion – Stable Diffusion 1.5 INT8A16
 
 Please follow below steps to execute Stable-Diffusion - Stable Diffusion 1.5 INT8A16. For other features, please refer to [OpenVINO™ Image Generator Plugin with Stable Diffusion](https://github.com/intel/openvino-ai-plugins-gimp/tree/main?tab=readme-ov-file#openvino-image-generator-plugin-with-stable-diffusion) section.

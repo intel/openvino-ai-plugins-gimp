@@ -16,6 +16,8 @@
     * SDXL Inpainting 
     * SD 3.0 Medium
     * SD 3.5 Medium Turbo
+    * FLUX.1 Schnell [INT4]
+    * [Other locally exported OpenVINO GenAI image models](./Docs/GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model)
     
 4. [FastSD](https://github.com/rupeshs/fastsdcpu) 
     * rupeshs/sd-turbo-openvino

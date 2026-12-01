@@ -92,8 +92,8 @@ setup(
         "opencv-python>=4.8.1.78",
         "scikit-image",
         "timm==0.4.5",
-        # transformers <5.10 has a security vulnerability, and <5.15.1 prints spurious
-        # "[ERROR] ... not documented" messages on Python 3.13+. optimum-intel main caps at <5.16.
+        # transformers <5.10 has a security vulnerability; <5.15.1 emits
+        # spurious errors on Python 3.13+. optimum-intel main caps at <5.16.
         "transformers>=5.15.1,<5.16",
         "diffusers<=0.37.1",
         "controlnet-aux>=0.0.6",

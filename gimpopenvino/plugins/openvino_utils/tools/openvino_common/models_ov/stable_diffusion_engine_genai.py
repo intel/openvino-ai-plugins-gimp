@@ -1,61 +1,60 @@
-"""
-Copyright(C) 2022-2023 Intel Corporation
-SPDX - License - Identifier: Apache - 2.0
-
-"""
-
-import openvino_genai
+# Copyright(C) 2022-2023 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
 import numpy as np
-
+import openvino as ov
 from PIL import Image
 
-import os
-from typing import Optional, List
+from gimpopenvino.plugins.openvino_utils.tools.genai_models import open_pipeline
 
 
-class StableDiffusionEngineGenai:
-    def __init__(self, model: str, model_name: str, device: List = ["GPU", "GPU", "GPU"]):
-        self.device = device
-        ov_cache_dir = os.path.join(model, 'cache')
-        self.pipe = openvino_genai.Text2ImagePipeline(model)
-        properties = {"CACHE_DIR": ov_cache_dir}
-        if model_name == "sdxl_turbo_square":
-            self.pipe.reshape(1, 512, 512, 0) 
-        elif model_name == "sd_3.5_med_turbo_square":
-            self.pipe.reshape(1, 512, 512, 0.5) 
-        elif model_name == "sdxl_base_1.0_square":
-            self.pipe.reshape(1, 1024, 1024, self.pipe.get_generation_config().guidance_scale)
-        else:
-             self.pipe.reshape(1, 512, 512, self.pipe.get_generation_config().guidance_scale)
-        self.pipe.compile(device[0], device[1], device[2], config=properties)
-        
-    def __call__(
-            self,
-            prompt,
-            negative_prompt=None,
-            num_inference_steps = 32,
-            guidance_scale = 7.5,
-            seed: Optional[int] = None,
-            callback = None,
-            callback_userdata = None
-    ):
-        print(f"Running Stable Diffusion with prompt: {prompt}")
+class GenAIEngine:
+    def __init__(self, model, devices):
+        self.model = model
+        self.devices = devices
+        self.pipe, self.spec = open_pipeline(model)
+        self._compile(self.spec["guidance"])
 
-        def callback_genai(step, num_inference_steps, latent):
-            if callback:
+    def _compile(self, guidance):
+        spec = self.spec
+        self.static = spec["kind"] == "text-to-image" and min(spec["width"], spec["height"]) > 0
+        if self.static:
+            self.pipe.reshape(1, spec["height"], spec["width"], guidance)
+        self.pipe.compile(*self.devices, CACHE_DIR=str(self.model.path / "cache"))
+        self.with_cfg = guidance > 1
+
+    def __call__(self, prompt, *, negative_prompt=None, num_inference_steps=None,
+                 guidance_scale=None, seed=None, image_path=None, mask_path=None,
+                 strength=1.0, callback=None, callback_userdata=None):
+        spec = self.spec
+        guidance = spec["guidance"] if guidance_scale is None else guidance_scale
+        if not 0 <= guidance <= spec["max_guidance"]:
+            raise ValueError(f"Guidance must be between 0 and {spec['max_guidance']}")
+        if self.static and (guidance > 1) != self.with_cfg:
+            # Classifier-free guidance changes the static denoiser batch size.
+            self.pipe, _ = open_pipeline(self.model)
+            self._compile(guidance)
+        kwargs = {"num_inference_steps": spec["steps"] if num_inference_steps is None else num_inference_steps,
+                  "guidance_scale": guidance}
+        if seed is not None:
+            kwargs["rng_seed"] = int(seed)
+        if negative_prompt and spec["negative_prompt"] and guidance > 1:
+            kwargs["negative_prompt"] = negative_prompt
+        if callback:
+            def on_step(step, total, latent):
                 callback(step, callback_userdata)
-            return False
-                
-        if negative_prompt is None:
-            image_tensor = self.pipe.generate(prompt,num_inference_steps=num_inference_steps,guidance_scale=guidance_scale,rng_seed=seed,callback=callback_genai)
-        else:
-            image_tensor = self.pipe.generate(prompt,num_inference_steps=num_inference_steps,guidance_scale=guidance_scale,negative_prompt=negative_prompt,rng_seed=seed,callback=callback_genai)
+                return False
+            kwargs["callback"] = on_step
 
-        return Image.fromarray(image_tensor.data[0])
-    
-
-    
-    
-    
-    
-
+        inputs = []
+        if spec["kind"] == "inpainting":
+            if not image_path or not mask_path:
+                raise ValueError("Inpainting requires both an image and a mask")
+            with Image.open(image_path) as image, Image.open(mask_path) as mask:
+                if image.size != mask.size:
+                    raise ValueError("The mask must be the same size as the input image")
+                inputs = [ov.Tensor(np.asarray(im.convert("RGB"))[None]) for im in (image, mask)]
+                kwargs.update(strength=strength, width=max(16, image.width // 16 * 16),
+                              height=max(16, image.height // 16 * 16))
+        elif self.static:
+            kwargs.update(width=spec["width"], height=spec["height"])
+        return Image.fromarray(self.pipe.generate(prompt, *inputs, **kwargs).data[0])

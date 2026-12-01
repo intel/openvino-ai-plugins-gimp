@@ -23,11 +23,14 @@ sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "open
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","tools")])
 
 from gimpopenvino.plugins.openvino_utils.tools.tools_utils import get_weight_path, SDOptionCache,config_path_dir
+from gimpopenvino.plugins.openvino_utils.tools.genai_models import find_model
+from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov.stable_diffusion_engine_genai import GenAIEngine
+from gimpopenvino.install_utils import get_npu_architecture
+import openvino as ov
 
 from diffusers.schedulers import DDIMScheduler, LMSDiscreteScheduler, LCMScheduler, EulerDiscreteScheduler
 from models_ov.stable_diffusion_engine import StableDiffusionEngineAdvanced, StableDiffusionEngine, LatentConsistencyEngine, StableDiffusionEngineReferenceOnly
 from models_ov.stable_diffusion_engine_inpainting import StableDiffusionEngineInpainting
-from models_ov.stable_diffusion_engine_inpainting_genai import StableDiffusionEngineInpaintingGenai
 from models_ov.stable_diffusion_engine_inpainting_advanced import StableDiffusionEngineInpaintingAdvanced
 from models_ov.controlnet_openpose import ControlNetOpenPose
 from models_ov.controlnet_canny_edge import ControlNetCannyEdge
@@ -37,8 +40,6 @@ from models_ov.controlnet_cannyedge_advanced import ControlNetCannyEdgeAdvanced
 
 from models_ov import (
     stable_diffusion_engine,
-    stable_diffusion_engine_genai,
-    stable_diffusion_engine_inpainting_genai,
     stable_diffusion_engine_inpainting,
     stable_diffusion_engine_inpainting_advanced,
     stable_diffusion_3,
@@ -71,24 +72,23 @@ def run(model_name, available_devices, power_mode):
         beta_end=0.012,
         beta_schedule="scaled_linear"
     )
-    if model_name not in fast_sd_models_up:
+    genai_model = find_model(weight_path, model_name) if model_name not in fast_sd_models_up else None
+    if genai_model is not None:
+        model_path = str(genai_model.path)
+        profiles = genai_model.profiles(available_devices, get_npu_architecture(ov.Core()).value)
+        devices = profiles.get(power_mode.lower(), profiles["best performance"])
+        engine = GenAIEngine(genai_model, devices)
+    elif model_name not in fast_sd_models_up:
         model_paths = {
             "sd_1.4": ["stable-diffusion-ov", "stable-diffusion-1.4"],
-            "sd_1.5_square_lcm": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_lcm"],
-            "sdxl_base_1.0_square": ["stable-diffusion-ov", "stable-diffusion-xl", "square_base"],
-            "sdxl_turbo_square": ["stable-diffusion-ov", "stable-diffusion-xl", "square_turbo"],
-            "sdxl_inpainting": ["stable-diffusion-ov", "stable-diffusion-xl", "inpainting"],
             "sd_1.5_portrait": ["stable-diffusion-ov", "stable-diffusion-1.5", "portrait"],
             "sd_1.5_square": ["stable-diffusion-ov", "stable-diffusion-1.5", "square"],
 			"sd_1.5_square_fp8": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_fp8"],
             "sd_1.5_square_int8": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_int8"],
             "sd_1.5_square_int8a16": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_int8"],
-            "sd_3.0_med_diffuser_square": ["stable-diffusion-ov", "stable-diffusion-3.0-medium", "square_diffusers" ],
-            "sd_3.5_med_turbo_square": ["stable-diffusion-ov", "stable-diffusion-3.5-medium", "square_turbo" ],
             "sd_1.5_landscape": ["stable-diffusion-ov", "stable-diffusion-1.5", "landscape"],
             "sd_1.5_portrait_512x768": ["stable-diffusion-ov", "stable-diffusion-1.5", "portrait_512x768"],
             "sd_1.5_landscape_768x512": ["stable-diffusion-ov", "stable-diffusion-1.5", "landscape_768x512"],
-            "sd_1.5_inpainting": ["stable-diffusion-ov", "stable-diffusion-1.5", "inpainting"],
             "sd_1.5_inpainting_int8": ["stable-diffusion-ov", "stable-diffusion-1.5", "inpainting_int8"],
             "sd_2.1_square_base": ["stable-diffusion-ov", "stable-diffusion-2.1", "square_base"],
             "sd_2.1_square": ["stable-diffusion-ov", "stable-diffusion-2.1", "square"],
@@ -102,8 +102,6 @@ def run(model_name, available_devices, power_mode):
             "controlnet_scribble_int8": ["stable-diffusion-ov", "controlnet-scribble-int8"],
         }
 
-        # Default path if model_name is not in the dictionary
-        default_path = ["stable-diffusion-ov", "stable-diffusion-1.4"]
         if "GPU" in available_devices:
             default_config = {
             "power modes supported" : "no",
@@ -115,7 +113,7 @@ def run(model_name, available_devices, power_mode):
             "best performance" : ["CPU", "CPU", "CPU", "CPU"]
             }
         
-        model_path = os.path.join(weight_path, *model_paths.get(model_name, default_path))
+        model_path = os.path.join(weight_path, *model_paths[model_name])
 
         log.info('Initializing Inference Engine...')
         log.info('Model Path: %s', model_path)
@@ -208,10 +206,6 @@ def initialize_engine(model_name, model_path, device_list):
         device_list = ["GPU"]
         log.info('Device list: %s', device_list)
         return stable_diffusion_3.StableDiffusionThreeEngine(model=model_path, device=device_list)
-    if "inpainting" in model_name:
-        return stable_diffusion_engine_inpainting_genai.StableDiffusionEngineInpaintingGenai(model=model_path, device=device_list[0])
-    if model_name in ("sd_1.5_square_lcm","sdxl_base_1.0_square","sdxl_turbo_square","sd_3.0_med_diffuser_square","sd_3.5_med_turbo_square"):
-        return stable_diffusion_engine_genai.StableDiffusionEngineGenai(model=model_path,model_name=model_name,device=device_list)
     if model_name == "sd_1.5_inpainting_int8":
         log.info('Advanced Inpainting Device list: %s', device_list)
         return stable_diffusion_engine_inpainting_advanced.StableDiffusionEngineInpaintingAdvanced(model=model_path, device=device_list)
@@ -324,20 +318,17 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
             seed = options.get("seed")
             create_gif = False
 
-            if model_name in ("sdxl_turbo_square","sd_3.5_med_turbo_square"):
-                num_infer_steps = options.get("num_infer_steps_turbo")
-                guidance_scale = options.get("guidance_scale_turbo")
-            else:
-                num_infer_steps = options.get("num_infer_steps")
-                guidance_scale = options.get("guidance_scale")
+            num_infer_steps = options.get("num_infer_steps")
+            guidance_scale = options.get("guidance_scale")
 
-            strength = 1.0 if init_image is None else strength
+            genai = isinstance(engine, GenAIEngine)
+            if not genai and init_image is None:
+                strength = 1.0
             log.info('Starting inference... ')
             log.info('Prompt: %s', prompt)
 
-            if model_name != "sd_1.5_square_lcm":
-                log.info('Strength: %s', strength)
-                log.info('Negative Prompt: %s', negative_prompt)
+            log.info('Strength: %s', strength)
+            log.info('Negative Prompt: %s', negative_prompt)
             log.info('Inference Steps: %s', num_infer_steps)
             log.info('Number of Images: %s', num_images)
             log.info('Guidance Scale: %s', guidance_scale)
@@ -354,12 +345,21 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
 
             start_time = time.time()
             
-            if "inpainting" in model_name:
+            if genai:
+                inputs = {}
+                if engine.spec["kind"] == "inpainting":
+                    inputs = dict(image_path=os.path.join(weight_path, "..", "cache1.png"),
+                                  mask_path=os.path.join(weight_path, "..", "cache0.png"),
+                                  strength=strength)
+                output = engine(prompt, negative_prompt=negative_prompt, seed=seed,
+                                num_inference_steps=num_infer_steps, guidance_scale=guidance_scale,
+                                callback=progress_callback, callback_userdata=conn, **inputs)
+            elif "inpainting" in model_name:
                 output = engine(
                     prompt=prompt,
                     negative_prompt=negative_prompt,
-                    image_path=os.path.join(weight_path, "..", "cache1.png"),
-                    mask_path=os.path.join(weight_path, "..", "cache0.png"),
+                    image=Image.open(os.path.join(weight_path, "..", "cache1.png")),
+                    mask_image=Image.open(os.path.join(weight_path, "..", "cache0.png")),
                     scheduler=scheduler,
                     strength=strength,
                     num_inference_steps=num_infer_steps,
@@ -395,39 +395,6 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
                     callback=progress_callback,
                     callback_userdata=conn
                 )        
-            elif model_name == "sd_1.5_square_lcm":        
-                output = engine(
-                    prompt=prompt,
-                    negative_prompt=None,
-                    num_inference_steps=num_infer_steps,
-                    guidance_scale=guidance_scale,
-                    seed=seed,
-                    callback=progress_callback,
-                    callback_userdata=conn,
-                )
-            elif "sdxl" in model_name:        
-                output = engine(
-                    prompt=prompt,
-                    negative_prompt=None,
-                    num_inference_steps=num_infer_steps,
-                    guidance_scale=guidance_scale,
-                    seed=seed,
-                    callback=progress_callback,
-                    callback_userdata=conn,
-                )            
-            elif "sd_3.0_med" in model_name or "sd_3.5_med" in model_name:
-                if model_name =="sd_3.5_med_turbo_square":
-                    negative_prompt=None
-                
-                output = engine(
-                    prompt=prompt,
-                    negative_prompt=negative_prompt,
-                    num_inference_steps=num_infer_steps,
-                    guidance_scale=guidance_scale,
-                    seed=seed,
-                    callback=progress_callback,
-                    callback_userdata=conn,
-                )                           
             else:
                 if model_name == "sd_2.1_square":
                     scheduler = EulerDiscreteScheduler(
@@ -460,10 +427,7 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
             print("Image generated from Stable-Diffusion in ", end_time - start_time, " seconds.")
             image = "sd_cache.png"
 
-            if ("controlnet" in model_name) and "referenceonly" not in model_name:
-                output.save(os.path.join(weight_path, "..", image))
-                src_width, src_height = output.size
-            elif("inpainting" in model_name or model_name == "sd_1.5_square_lcm" or "sd_3" in model_name or "sdxl" in model_name):
+            if isinstance(output, Image.Image):
                 output.save(os.path.join(weight_path, "..", image))
                 src_width, src_height = output.size          
             else:
@@ -486,7 +450,7 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
             options.set("inference_status","failed")
             options.save()
             with open(os.path.join(weight_path, "..", "error_log.txt"), "w") as file:
-                traceback.print_exception("DEBUG THE ERROR", file=file)
+                traceback.print_exc(file=file)
 
     conn.sendall(b"done")
 
@@ -494,21 +458,15 @@ def start():
     model_name = sys.argv[1].lower()
     device_list = ast.literal_eval(sys.argv[2])
     power_mode = sys.argv[3]
-    run_thread = threading.Thread(target=run, args=(model_name, device_list, power_mode))
-    run_thread.start()
-
-    gimp_proc = None
-    for proc in psutil.process_iter():
-        if "gimp" in proc.name():
-            gimp_proc = proc
-            break
-    
-    if gimp_proc:
-        psutil.wait_procs([proc])
-        print("exiting..!")
+    def exit_with_gimp(proc):
+        proc.wait()
         os._exit(0)
 
-    run_thread.join()
+    for proc in psutil.process_iter():
+        if "gimp" in proc.name():
+            threading.Thread(target=exit_with_gimp, args=(proc,), daemon=True).start()
+            break
+    run(model_name, device_list, power_mode)
 
 if __name__ == "__main__":
    start()

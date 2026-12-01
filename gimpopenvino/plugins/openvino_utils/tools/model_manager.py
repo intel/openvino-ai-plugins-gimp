@@ -10,19 +10,26 @@ import platform
 import shutil
 import io
 import requests
-import queue
 import fnmatch
 import logging
 import threading
+import subprocess
+from tempfile import TemporaryDirectory
+from dataclasses import replace
 from pathlib import Path
 from tqdm import tqdm
 import time
+from gimpopenvino.plugins.openvino_utils.tools.model_install_state import (
+    ModelInstallState,
+    is_terminal_install_state,
+)
 
 logging.basicConfig(format='%(message)s', level=logging.INFO, stream=sys.stdout)
 
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "openvino_common")])
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","tools")])
-from models_ov import (stable_diffusion_engine_genai, stable_diffusion_engine_inpainting_genai)
+from gimpopenvino.plugins.openvino_utils.tools import genai_models
+from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov.stable_diffusion_engine_genai import GenAIEngine
 from gimpopenvino.install_utils import *
 
 
@@ -63,42 +70,6 @@ g_supported_model_map = {
         "install_subdir": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_int8"]
     },
 
-    "sd_1.5_square_lcm":
-    {
-        "name": "Stable Diffusion 1.5 LCM [Square] [FP16]",
-        "install_id": "sd_15_LCM",
-        "install_subdir": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_lcm"],
-    },
-
-    "sdxl_base_1.0_square":
-    {
-        "name": "Stable Diffusion XL Base 1.0 [Square] [FP16]",
-        "install_id": "sdxl_base",
-        "install_subdir": ["stable-diffusion-ov", "stable-diffusion-xl", "square_base"],
-    },
-
-    
-   "sdxl_turbo_square":
-    {
-        "name": "Stable Diffusion XL Turbo [Square] [FP16]",
-        "install_id": "sdxl_turbo",
-        "install_subdir": ["stable-diffusion-ov", "stable-diffusion-xl", "square_turbo"],
-    },
-
-    "sd_3.0_med_diffuser_square":
-    {
-        "name": "Stable Diffusion 3.0 Medium Diffusers [Square]",
-        "install_id": None, # Set to None, so that model manager UI doesn't give option to install.
-        "install_subdir": ["stable-diffusion-ov", "stable-diffusion-3.0-medium", "square_diffusers" ],
-    },
-
-    "sd_3.5_med_turbo_square":
-    {
-        "name": "Stable Diffusion 3.5 Medium Turbo [Square]",
-        "install_id": None, # Set to None, so that model manager UI doesn't give option to install.
-        "install_subdir": ["stable-diffusion-ov", "stable-diffusion-3.5-medium", "square_turbo" ],
-    },
-
     "sd_1.5_portrait":
     {
         "name": "Stable Diffusion 1.5 [Portrait 360x640] [INT8]",
@@ -125,19 +96,6 @@ g_supported_model_map = {
         "name": "Stable Diffusion 1.5 [Landscape 768x512] [INT8]",
         "install_id": None,
         "install_subdir": ["stable-diffusion-ov", "stable-diffusion-1.5", "landscape_768x512"],
-    },
-
-    "sd_1.5_inpainting":
-    {
-        "name": "Stable Diffusion 1.5 [Inpainting] [FP16]",
-        "install_id": "sd_15_inpainting",
-        "install_subdir": ["stable-diffusion-ov", "stable-diffusion-1.5", "inpainting"],
-    },
-    "sdxl_inpainting":
-    {
-        "name": "Stable Diffusion XL [Inpainting] [FP16]",
-        "install_id": "sdxl_inpainting",
-        "install_subdir": ["stable-diffusion-ov", "stable-diffusion-xl", "inpainting"],
     },
 
     "controlnet_openpose":
@@ -208,40 +166,6 @@ g_installable_base_model_map = {
         "npu_compilation_routine": True,
     },
 
-    # "sd_15_LCM":
-    # {
-    #     "name": "Stable Diffusion 1.5 LCM",
-    #     "repo_id": "Intel/sd-1.5-lcm-openvino",
-    #     "download_exclude_filters": ["*.blob", "unet_dynamic*"],
-    #     "npu_compilation_routine": True,
-    # },
-
-    "sd_15_LCM":
-    {
-        "name": "Stable Diffusion 1.5 LCM",
-        "repo_id": "SimianLuo/LCM_Dreamshaper_v7",
-        "download_exclude_filters": ["*.py", "*.png", "LCM_Dreamshaper_v7_4k.safetensors","*.onnx_data","*.onnx"],
-        
-    },
-
-    "sdxl_base":
-    {
-        "name": "Stable Diffusion XL Base 1.0",
-        "repo_id": "stabilityai/stable-diffusion-xl-base-1.0",
-        "download_exclude_filters": ["*.msgpack","*.fp16.safetensors","*.bin", "*.xml","*.onnx","*.onnx_data","*.png", "sd_xl_base_1.0.safetensors","sd_xl_base_1.0_0.9vae.safetensors", "sd_xl_offset_example-lora_1.0.safetensors"],
-    
-        
-    },
-
-    "sdxl_turbo":
-    {
-        "name": "Stable Diffusion XL Turbo",
-        "repo_id": "stabilityai/sdxl-turbo",
-        "download_exclude_filters": ["*.msgpack","*.fp16.safetensors","*.bin", "*.xml","*.onnx","*.onnx_data","*.png", "*.jpg","sd_xl_turbo_1.0.safetensors","sd_xl_turbo_1.0_fp16.safetensors"],
-      
-        
-    },
-
     "sd_15_portrait":
     {
         "name": "Stable Diffusion 1.5 Portrait",
@@ -254,20 +178,6 @@ g_installable_base_model_map = {
         "name": "Stable Diffusion 1.5 Landscape",
         "repo_id": "Intel/sd-1.5-landscape-quantized",
         "download_exclude_filters": ["*.blob"],
-    },
-
-    "sd_15_inpainting":
-     {
-         "name": "Stable Diffusion 1.5 Inpainting",
-         "repo_id": "stable-diffusion-v1-5/stable-diffusion-inpainting",
-         "download_exclude_filters": [],
-     },
-
-    "sdxl_inpainting":
-    {
-        "name": "Stable Diffusion XL Inpainting",
-        "repo_id": "diffusers/stable-diffusion-xl-1.0-inpainting-0.1",
-        "download_exclude_filters": [],
     },
 
     "sd_15_openpose":
@@ -365,6 +275,7 @@ def compile_and_export_model(core, model_path, output_path, device='NPU', config
 
 def download_file_with_progress(url, local_filename, callback, total_bytes_downloaded, total_file_list_size, total_file_size):
     response = requests.get(url, stream=True)
+    response.raise_for_status()
     total_size = int(total_file_size)
     downloaded_size = 0
     percent_complete = 0
@@ -442,11 +353,10 @@ class ModelManager:
         # "details": "Some detailed description, usually a traceback. Something meaningful to a developer"
         self.model_install_error_condition = {}
 
-        self.install_queue = queue.Queue()
-        self.install_lock = threading.Condition()
+        self.install_lock = threading.Lock()
 
         # make a copy of the base map
-        self.installable_model_map = g_installable_base_model_map.copy()
+        self.installable_model_map = {key: value.copy() for key, value in g_installable_base_model_map.items()}
 
         # first, add empty array as 'supported_model_ids' key (so that we can simply append in next looop)
         for install_details in self.installable_model_map.values():
@@ -471,20 +381,117 @@ class ModelManager:
 
             self.installable_model_map[install_id]["supported_model_ids"].append(supported_model_id)
 
+        for key, entry in genai_models.CATALOG.items():
+            if "repo" in entry:
+                self.installable_model_map[entry.get("install_id", key)] = {
+                    "name": entry["name"], "supported_model_ids": [key], "genai_id": key,
+                }
+
+    def _begin_install(self, model_id):
+        with self.model_install_status_lock:
+            current = self.model_install_status.get(model_id)
+            if current and not is_terminal_install_state(current["state"]):
+                return False
+
+            self.model_install_status[model_id] = {
+                "state": ModelInstallState.QUEUED.value,
+                "status": "Queued",
+                "percent": 0.0,
+                "install_info": {},
+            }
+            self.model_install_error_condition.pop(model_id, None)
+            return True
+
+    def start_install(self, model_id):
+        if not self._begin_install(model_id):
+            return False
+
+        install_thread = threading.Thread(
+            target=self._run_install,
+            args=(model_id,),
+            name=f"model-install-{model_id}",
+        )
+        try:
+            install_thread.start()
+        except Exception:
+            traceback.print_exc()
+            self._record_install_error(
+                model_id,
+                "Model Installation Failed to Start",
+                traceback.format_exc(),
+            )
+            self._finish_install(model_id, ModelInstallState.FAILED, "Installation failed")
+            return False
+        return True
+
+    def get_install_status(self, model_id):
+        with self.model_install_status_lock:
+            install_status = self.model_install_status.get(model_id)
+            if install_status is None:
+                return {
+                    "state": ModelInstallState.UNKNOWN.value,
+                    "status": "No installation in progress",
+                    "percent": 0.0,
+                }
+
+            return {
+                "state": install_status["state"],
+                "status": install_status["status"],
+                "percent": install_status["percent"],
+            }
+
+    def _update_install_status(self, model_id, state, status, percent=None):
+        with self.model_install_status_lock:
+            install_status = self.model_install_status.get(model_id)
+            if install_status is None:
+                return
+
+            install_status["state"] = state.value
+            install_status["status"] = status
+            if percent is not None:
+                install_status["percent"] = percent
+
+    def _increment_install_percent(self, model_id, increment):
+        with self.model_install_status_lock:
+            install_status = self.model_install_status.get(model_id)
+            if install_status is not None:
+                install_status["percent"] += increment
+
+    def _set_install_info(self, model_id, install_info):
+        with self.model_install_status_lock:
+            install_status = self.model_install_status.get(model_id)
+            if install_status is not None:
+                install_status["install_info"] = install_info
+
+    def _update_install_info(self, model_id, key, value):
+        with self.model_install_status_lock:
+            install_status = self.model_install_status.get(model_id)
+            if install_status is not None:
+                install_status["install_info"][key] = value
+
+    def _get_install_info(self, model_id):
+        with self.model_install_status_lock:
+            install_status = self.model_install_status.get(model_id)
+            if install_status is None:
+                return {}
+            return dict(install_status["install_info"])
+
+    def _is_install_cancelled(self, model_id):
+        with self.model_install_status_lock:
+            install_status = self.model_install_status.get(model_id)
+            return bool(install_status and install_status.get("cancel_requested"))
+
+    def _record_install_error(self, model_id, summary, details):
+        with self.model_install_status_lock:
+            self.model_install_error_condition[model_id] = {
+                "summary": summary,
+                "details": details,
+            }
+
     def get_error_details(self, model_id):
-        summary = "None"
-        details = "None"
-
-        if model_id in self.model_install_error_condition:
-            if "summary" in self.model_install_error_condition[model_id]:
-                summary = self.model_install_error_condition[model_id]["summary"]
-            if "details" in self.model_install_error_condition[model_id]:
-                details = self.model_install_error_condition[model_id]["details"]
-
-            # we only allow the client to get the error details once, and then we clear it automatically
-            self.model_install_error_condition.pop(model_id)
-
-        return summary, details
+        with self.model_install_status_lock:
+            error = self.model_install_error_condition.get(model_id, {})
+            return error.get("summary", "None"), error.get("details", "None")
 
     # Given a model_id, read install_info.json from the installed directory (if it exists).
     # Returns the dictionary of info if the file exists.
@@ -520,6 +527,11 @@ class ModelManager:
     # Basically, if the install directory exists, and install_info.json exists within
     # it, then we consider the model to be installed.
     def is_model_installed(self, model_id):
+        if model_id in genai_models.CATALOG:
+            model = genai_models.catalog_model(self._weight_path, model_id)
+            if not (model.path / "model_index.json").is_file():
+                return False
+            return genai_models.installed_spec(model) is not None
         try:
             installed_info = self.get_installed_info(model_id)
 
@@ -544,37 +556,6 @@ class ModelManager:
                     print(f"{model_id} installation folder exists, but it is missing {required_bin_path}")
                     return False
                 
-            if "sd_3.0_med" in model_id or "sd_3.5_med" in model_id:
-                install_subdir = g_supported_model_map[model_id]["install_subdir"]
-                full_install_path = os.path.join(self._weight_path, *install_subdir)
-
-                if "GPU" in self._core.get_available_devices():
-                    config = { 	"power modes supported": "No",
-                                "best performance" : ["GPU","GPU","GPU"]
-                            }
-                else:
-                    config = { 	"power modes supported": "No",
-                                "best performance" : ["CPU","CPU","CPU"]
-                            }
-                
-                npu_is_available = self._npu_is_available
-                npu_arch = self._npu_arch
-
-                # if we have an NPU, we must have a GPU as well.                                        
-                if npu_is_available and npu_arch is not NPUArchitecture.ARCH_3720 :
-                    config = { 	"power modes supported": "yes",
-                                    "best performance" : ["GPU","GPU","GPU"],
-                                            "balanced" : ["GPU","NPU","GPU"],
-                                "best power efficiency": ["NPU","NPU","GPU"]
-                        }
-
-                    # Specify the file name
-                file_name = "config.json"
-
-                    # Write the data to a JSON file
-                with open(os.path.join(full_install_path,file_name), 'w') as json_file:
-                    json.dump(config, json_file, indent=4)
-
             return True
 
         except Exception as e:
@@ -643,27 +624,45 @@ class ModelManager:
     #       - the installable model id. e.g. "sd_15_square"
     #       - the full name. e.g. "Stable Diffusion 1.5 (Square)"
     #       - the state of installation ('installed', 'not_installed', or 'installing')
+    def _genai_details(self, model):
+        spec = genai_models.installed_spec(model)
+        if spec is None:
+            return None
+        profiles = model.profiles(self._core.available_devices, self._npu_arch.value)
+        return {"id": model.id, "name": model.name,
+                "spec": dict(spec, power_modes=list(profiles))}
+
     def get_all_model_details(self):
 
         # okay, first we need to create a list of models that we detect as being installed.
         installed_models = []
         for model_id, model_details in g_supported_model_map.items():
             if self.is_model_installed(model_id):
-                installed_models.append( {"id": model_id, "name": model_details["name"]} )
+                controlnet = model_id.startswith("controlnet")
+                split = ("sd_1.5_square" in model_id or "int8" in model_id) and self._npu_is_available
+                installed_models.append({"id": model_id, "name": model_details["name"], "spec": {
+                    "kind": "controlnet" if controlnet else "legacy",
+                    "initial_image": True, "negative_prompt": True, "steps": 20,
+                    "guidance": 7.5, "max_guidance": 20.0,
+                    "power_modes": ["best performance", "balanced", "best power efficiency"]
+                    if split else ["best performance"],
+                }})
+
+        for model in genai_models.discover(self._weight_path):
+            details = self._genai_details(model)
+            if details is not None:
+                installed_models.append(details)
+        installed_ids = {model["id"] for model in installed_models}
 
         installable_model_details = []
         for install_id, install_details in self.installable_model_map.items():
 
-            # If all models in supported_model_ids are installed, then we give
-            #  an overall status of 'installed'.
-            # If the install_id is currently in the model_install_status map,
-            #  then we set overall status to 'installing'.
-            # If any of the models are *not* installed, then we give an overall status
-            #  of 'not_installed'
-            if install_id in self.model_install_status:
+            lifecycle = self.get_install_status(install_id)
+            if not is_terminal_install_state(lifecycle["state"]):
                 install_status = "installing"
+            elif lifecycle["state"] == ModelInstallState.FAILED.value:
+                install_status = "install_error"
             else:
-
                 # If this install_id doesn't have any supported model id's,
                 #  don't populate the model UI with this option.
                 if len(install_details["supported_model_ids"]) == 0:
@@ -671,32 +670,28 @@ class ModelManager:
 
                 all_are_installed = True
 
-                if install_id in self.model_install_error_condition:
-                    install_status = "install_error"
-                else:
+                for model_id in install_details["supported_model_ids"]:
+                    if model_id not in installed_ids:
+                        all_are_installed = False
+                        break
+
+                if all_are_installed:
+                    install_status = "installed"
+
+                    any_updates_available = False
+
+                    #Now, check if there are any updates available..
                     for model_id in install_details["supported_model_ids"]:
-                        if self.is_model_installed(model_id) is False:
-                            all_are_installed = False
+                        if "genai_id" not in install_details and self.is_model_update_available(model_id):
+                            any_updates_available = True
                             break
 
-                    if all_are_installed:
-                        install_status = "installed"
+                    if any_updates_available is True:
+                        install_status = "installed_updates_available"
 
-                        any_updates_available = False
+                else:
+                    install_status = "not_installed"
 
-                        #Now, check if there are any updates available..
-                        for model_id in install_details["supported_model_ids"]:
-                            if self.is_model_update_available(model_id) is True:
-                                any_updates_available = True
-                                break
-
-                        if any_updates_available is True:
-                            install_status = "installed_updates_available"
-
-                    else:
-                        install_status = "not_installed"
-
-            #TODO: this will get refactored.
             model_detail_entry = {}
             model_detail_entry["name"] = install_details["name"]
             model_detail_entry["description"] = "Some unused description"
@@ -733,8 +728,12 @@ class ModelManager:
 
                 os.makedirs(download_folder)
 
-                self.model_install_status[model_id]["status"] = "Downloading..."
-                self.model_install_status[model_id]["percent"] = 0.0
+                self._update_install_status(
+                    model_id,
+                    ModelInstallState.DOWNLOADING,
+                    "Downloading...",
+                    0.0,
+                )
 
                 # get the commit-id for the huggingface repo that we will be downloading files from.
                 repo_info = self.hf_api.repo_info(repo_id)
@@ -742,8 +741,8 @@ class ModelManager:
 
                 # save the HF repo information to the install_info for this model_id. This information will
                 #  get written into a json file at the end of the install procedure.
-                self.model_install_status[model_id]["install_info"]["hf_repo_id"] = repo_id
-                self.model_install_status[model_id]["install_info"]["hf_commit_id"] = commit_id
+                self._update_install_info(model_id, "hf_repo_id", repo_id)
+                self._update_install_info(model_id, "hf_commit_id", commit_id)
 
                 self._generate_file_list_from_hf_repo_path(repo_id, file_list)
                 download_list = []
@@ -784,18 +783,19 @@ class ModelManager:
                     total_bytes_downloadeded_gb = f"{total_bytes_downloadeded_gb:.2f}"
                     status = "Downloading... (" + total_bytes_downloadeded_gb + " / " + total_bytes_to_download_gb + ") GiB"
                     if total_bytes_to_download > 0:
-                        self.model_install_status[model_id]["status"] = status
-                        self.model_install_status[model_id]["percent"] = (total_bytes_downloaded / total_bytes_to_download) * 100.0
+                        percent = (total_bytes_downloaded / total_bytes_to_download) * 100.0
+                        self._update_install_status(
+                            model_id,
+                            ModelInstallState.DOWNLOADING,
+                            status,
+                            percent,
+                        )
 
                         if self.show_hf_download_tqdm is True:
-                           progress_bar.n = self.model_install_status[model_id]["percent"] * 10
+                           progress_bar.n = percent * 10
                            progress_bar.refresh()
 
-                        if "cancelled" in self.model_install_status[model_id]:
-                            return True
-
-                        # False means 'not cancelled'
-                        return False
+                        return self._is_install_cancelled(model_id)
 
                 total_bytes_downloaded = 0
                 #okay, let's download the files one by one.
@@ -809,7 +809,7 @@ class ModelManager:
                    print("Downloading", download_list_item["url"], " to ", local_filename)
                    downloaded_size = download_file_with_progress(download_list_item["url"], local_filename, bytes_downloaded_callback, total_bytes_downloaded, total_file_list_size,download_list_item["size"])
 
-                   if "cancelled" in self.model_install_status[model_id]:
+                   if self._is_install_cancelled(model_id):
                        return True
 
                    total_bytes_downloaded += downloaded_size
@@ -818,7 +818,7 @@ class ModelManager:
             except Exception as e:
                     print("Error retry:" + str(e))
                     retries_left -= 1
-                    if "cancelled" in self.model_install_status[model_id]:
+                    if self._is_install_cancelled(model_id):
                        return True
 
                     if retries_left <= 0:
@@ -827,8 +827,57 @@ class ModelManager:
         # There shouldn't be any way to get here..
         raise RuntimeError(f"Unexpected exit from _download_hf_repo..")
 
-    # this combines the previous 'download_model' and 'download_quantized_models` routines into a single function (that rules them all)
-    # Returns True if the download was successful. Otherwise (error or cancellation), it returns False.
+    def _install_genai(self, install_id, key):
+        model = genai_models.catalog_model(self._weight_path, key)
+        if not is_subdirectory(model.path, self._weight_path):
+            raise ValueError(f"Refusing to install outside the weights directory: {model.path}")
+        model.path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".genai-install-", dir=model.path.parent) as tmp:
+            stage = Path(tmp)
+            source = stage / "download"
+            if self._download_hf_repo(model.entry["repo"], install_id, source, model.entry.get("exclude")):
+                return False
+            _, kind = genai_models.pipeline_kind(source, model.entry)
+            if genai_models.has_openvino_components(source):
+                export = source
+            else:
+                self._update_install_status(install_id, ModelInstallState.CONVERTING, "Converting model")
+                export = stage / "export"
+                export.mkdir()
+                command = [sys.executable, str(Path(__file__).with_name("optimum_cli_compat.py")),
+                           "export", "openvino", "--model", str(source), "--weight-format", "fp16",
+                           "--task", "image-to-image" if kind == "inpainting" else "stable-diffusion",
+                           str(export)]
+                output = export / "export_output.log"
+                with output.open("w") as log_file:
+                    result = subprocess.run(command, stdout=log_file, stderr=subprocess.STDOUT)
+                if result.returncode:
+                    tail = output.read_text(errors="replace").splitlines()[-12:]
+                    raise RuntimeError(f"Optimum export failed ({result.returncode}):\n" + "\n".join(tail))
+
+            if self._is_install_cancelled(install_id):
+                return False
+            self._update_install_status(install_id, ModelInstallState.COMPILING, "Compiling model")
+            devices = model.profiles(self._core.available_devices, self._npu_arch.value)["best performance"]
+            GenAIEngine(replace(model, path=export), devices)
+            (export / "install_info.json").write_text(json.dumps(self._get_install_info(install_id), indent=2))
+            # Cancellation and publication must agree on whether this installation committed.
+            with self.model_install_status_lock:
+                status = self.model_install_status[install_id]
+                if status.get("cancel_requested"):
+                    return False
+                backup = stage / "previous"
+                if model.path.exists():
+                    model.path.rename(backup)
+                try:
+                    export.rename(model.path)
+                except OSError:
+                    if backup.exists():
+                        backup.rename(model.path)
+                    raise
+                status["published"] = True
+        return True
+
     def _download_model(self, model_id):
         try:
             if model_id not in self.installable_model_map:
@@ -883,104 +932,6 @@ class ModelManager:
                     full_install_path = os.path.join(self._weight_path, *install_subdir)
 
 
-                    if("sd_15_inpainting" in model_id or "sd_15_LCM" in model_id or "sdxl" in model_id):
-                        from pathlib import Path
-                        #from gi.repository import Gimp
-                        cwd = Path.cwd() 
-                        full_download_folder = os.path.join(cwd, download_folder)
-                        
-                        print("Download path",full_download_folder)
-                        if os.path.isdir(full_install_path):
-                            shutil.rmtree(full_install_path)
-                        
-                        os.makedirs(full_install_path, exist_ok=True)
-                        time.sleep(1) # give time for os to create folder
-
-                        #print("optimun-cli full install path",full_install_path)
-                        import subprocess
-                        
-                        # Run optimum-cli through a wrapper that applies a Python 3.14 fix
-                        # for optimum's export configs (see optimum_cli_compat.py).
-                        optimum_cli = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "optimum_cli_compat.py")]
-
-                        output_file = Path(os.path.join(full_install_path, "export_output.log"))
-                        if(model_id != "sd_15_inpainting"):
-                            if "GPU" in self._core.get_available_devices():
-                                config = { 	"power modes supported": "No",
-                                             "best performance" : ["GPU","GPU","GPU"]
-                                         }
-                            else:
-                                config = { 	"power modes supported": "No",
-                                            "best performance" : ["CPU","CPU","CPU"]
-                                         }
-                            
-                            # if we have an NPU, we must have a GPU as well.
-                            npu_is_available = self._npu_is_available
-                            npu_arch = self._npu_arch
-                            if npu_is_available:
-                                config = { 	"power modes supported": "yes",
-                                                "best performance" : ["GPU","GPU","GPU"],
-                                                        "balanced" : ["GPU","NPU","GPU"],
-                                        "best power efficiency"    : ["NPU","NPU","GPU"]
-                                        }                                                                    
-                                if "sdxl" in model_id and npu_arch is NPUArchitecture.ARCH_3720 :
-                                    config = { 	"power modes supported": "No",
-                                                    "best performance" : ["GPU","GPU","GPU"]
-                                            }
-                              
-                            # Specify the file name
-                            file_name = "config.json"
-                            os.makedirs(os.path.dirname(full_install_path), exist_ok=True)
-
-                            # Write the data to a JSON file
-                            with open(os.path.join(full_install_path,file_name), 'w') as json_file:
-                                json.dump(config, json_file, indent=4)
-
-                        self.model_install_status[model_id]["status"] = "Converting Model"
-                        export_task = "image-to-image" if "inpainting" in model_id else "stable-diffusion"
-                        export_command = optimum_cli + ["export", "openvino",
-                                                        "--model", str(Path(full_download_folder)),
-                                                        "--weight-format", "fp16",
-                                                        "--task", export_task,
-                                                        str(Path(full_install_path))]
-                        print("Running the command:", " ".join(export_command))
-
-                        with open(output_file, "w") as f:
-                             result = subprocess.run(export_command, stdout=f, stderr=subprocess.STDOUT, text=True)
-
-                        if result.returncode != 0:
-                            # Keep the downloaded files so the conversion can be retried or debugged.
-                            with open(output_file, "r", errors="replace") as f:
-                                log_tail = "".join(f.readlines()[-5:])
-                            raise RuntimeError(
-                                f"Model conversion failed (optimum-cli exit code {result.returncode}). "
-                                f"See {output_file} for details. Last lines:\n{log_tail}"
-                            )
-
-                        if os.path.isdir(download_folder):
-                            shutil.rmtree(download_folder, ignore_errors=True)
-
-                        
-                        
-                        # To cache these models upfront as it takes a lot of time to load. 
-                        if "sdxl_turbo" in model_id:
-                                model_name="sdxl_turbo_square"
-                        if "sdxl_base" in model_id:
-                                model_name="sdxl_base_1.0_square"
-                        if "sdxl_inpainting" in model_id:
-                                model_name="sdxl_inpainting"
-                                self.model_install_status[model_id]["status"] = "Compiling Model"
-                                stable_diffusion_engine_inpainting_genai.StableDiffusionEngineInpaintingGenai(model=full_install_path,device="GPU")                                 
-                                                                     
-                        elif "sdxl" in model_id:
-                                self.model_install_status[model_id]["status"] = "Compiling Model"
-                                stable_diffusion_engine_genai.StableDiffusionEngineGenai(model=full_install_path,model_name=model_name,device=["GPU","GPU","GPU"])
-                                if config["power modes supported"] == "yes":
-                                    stable_diffusion_engine_genai.StableDiffusionEngineGenai(model=full_install_path,model_name=model_name,device=["GPU","NPU","GPU"])
-                                    stable_diffusion_engine_genai.StableDiffusionEngineGenai(model=full_install_path,model_name=model_name,device=["NPU","NPU","GPU"])                                 
-                                                                     
-                        return True
-                    
                     # get 'right-most' folder in the subdir.
                     leaf_folder = install_subdir[-1]
 
@@ -1055,182 +1006,174 @@ class ModelManager:
             # .. but also capture it as a string
             tb_str = traceback.format_exc()
 
-            self.model_install_error_condition[model_id] = {}
-            self.model_install_error_condition[model_id]["summary"] = "Model Download Routine Failed"
-            self.model_install_error_condition[model_id]["details"] = tb_str
+            self._record_install_error(model_id, "Model Download Routine Failed", tb_str)
 
             return False
 
         return True
 
     def install_test(self, model_id):
+        states = [
+            (ModelInstallState.DOWNLOADING, "Downloading..."),
+            (ModelInstallState.COMPILING, "Prepping NPU Models.."),
+        ]
 
-        import time
-
-        states = [ "Downloading...", "Prepping NPU Models.."]
-
-        for state in states:
+        for state, message in states:
             percent_complete = 0.0
-            self.model_install_status[model_id]["status"] = state
-            self.model_install_status[model_id]["percent"] = percent_complete
+            self._update_install_status(model_id, state, message, percent_complete)
 
             last_perc_complete_printed = 0.0
 
             while percent_complete < 100:
                 time.sleep(0.1)
 
-                if "cancelled" in self.model_install_status[model_id]:
-                    return
+                if self._is_install_cancelled(model_id):
+                    return False
 
-                #percent_complete += 0.2
                 percent_complete += 1
 
-                self.model_install_status[model_id]["percent"] = percent_complete
+                self._update_install_status(
+                    model_id,
+                    state,
+                    message,
+                    percent_complete,
+                )
 
                 if( percent_complete - last_perc_complete_printed > 10 ):
                     print("install_test %: ", percent_complete)
                     last_perc_complete_printed = percent_complete
 
+        return True
+
     def cancel_install(self, model_id):
         print("cancel_install: model_id=", model_id)
 
         with self.model_install_status_lock:
-            if model_id in self.model_install_status:
-                self.model_install_status[model_id]["cancelled"] = True
+            install_status = self.model_install_status.get(model_id)
+            if (install_status is None or install_status.get("published")
+                    or is_terminal_install_state(install_status["state"])):
+                return False
+
+            install_status["cancel_requested"] = True
+            install_status["status"] = "Cancelling..."
+            return True
 
     def install_model(self, model_id):
-        #print("install_model: model_id=", model_id)
+        if not self._begin_install(model_id):
+            logging.warning(f"{model_id} is already being installed.")
+            return False
+
+        return self._run_install(model_id)
+
+    def _run_install(self, model_id):
         try:
-            with self.model_install_status_lock:
-                # Populate the initial install status dictionary, and set the status to 'Queued'.
-                # This is what will display in the UI until it's this model's turn to get installed.
-                self.model_install_status[model_id] = {"status": "Queued", "percent": 0.0, "install_info": {}}
-
-            # Put this thread into the quueue
-            self.install_queue.put(threading.current_thread())
-
-            # acquire the lock
             with self.install_lock:
+                if self._is_install_cancelled(model_id):
+                    self._finish_install(model_id, ModelInstallState.CANCELLED, "Cancelled")
+                    return False
 
-                # check to see if it's our turn
-                while self.install_queue.queue[0] != threading.current_thread():
-                    # it's not our turn.. go back to sleep
-                    lock.wait()
+                self._update_install_status(
+                    model_id,
+                    ModelInstallState.PREPARING,
+                    "Preparing installation",
+                )
 
-                # Dequeue the thread now that it's our turn
-                self.install_queue.get()
-
-                # a list of installation id's where we only need to call
-                # our download function (no fancy post-download processing required)
                 simply_download_models = [
                 "sd_15_portrait",
                 "sd_15_landscape",
-                "sd_15_inpainting",
-                "sdxl_inpainting",
-                "sd_15_LCM",
-                "sdxl_base",
-                "sdxl_turbo",
                 "sd_15_openpose",
                 "sd_15_canny",
                 "sd_15_scribble",
                 "sd_15_Referenceonly"]
 
                 only_npu_recompilation = False
+                install_succeeded = True
 
-                #iterate through all models for this install_id, and determine whether
-                # they are all installed.
-                all_are_installed = True
-                install_details = self.installable_model_map[model_id]
-                for ind_model_id in install_details["supported_model_ids"]:
-                        if self.is_model_installed(ind_model_id) is False:
-                            all_are_installed = False
-                            break
+                install_details = self.installable_model_map.get(model_id)
+                if install_details is None:
+                    raise ValueError(f"Unknown model installation id: {model_id}")
 
-                # If all models are already installed, then this must be a request to 'update',
-                #  which means NPU Recompilation.
-                if all_are_installed:
+                all_are_installed = all(
+                    self.is_model_installed(ind_model_id)
+                    for ind_model_id in install_details["supported_model_ids"]
+                )
+
+                genai_id = install_details.get("genai_id")
+                if all_are_installed and not genai_id:
                     if self._npu_arch is not None:
-                        print(f"{model_id}: Recompiling NPU models") 
+                        print(f"{model_id}: Recompiling NPU models")
                     else:
-                        print(f"{model_id}: Model is already installed. Skipping download. ") 
+                        print(f"{model_id}: Model is already installed. Skipping download. ")
 
-                    # we still need to set this to avoid re-downloading everything. 
                     only_npu_recompilation = True
 
-                    #Initialize the install_info with the existing one,
-                    # since in this mode we won't be downloading anything.. we
-                    # want to preserve HF commit-id, etc.
                     installed_info = self.get_installed_info(install_details["supported_model_ids"][0])
-                    self.model_install_status[model_id]["install_info"] = installed_info
+                    self._set_install_info(model_id, installed_info or {})
 
-
-                if model_id in simply_download_models:
+                if genai_id:
+                    install_succeeded = all_are_installed or self._install_genai(model_id, genai_id)
+                elif model_id in simply_download_models:
                     if only_npu_recompilation is False:
-                        self._download_model(model_id)
+                        install_succeeded = self._download_model(model_id)
                     else:
                         print("only_npu_recompilation is unexpectedly set to True for a 'download-only' model.. skipping")
-                elif  model_id == "sd_15_square":
-                    self.dl_sd_15_square(model_id, only_npu_recompilation)
-                #elif model_id == "sd_15_LCM":
-                #    self.dl_sd_15_LCM(model_id, only_npu_recompilation)
-                elif (model_id == "test1"):
-                    self.install_test(model_id)
-                elif (model_id == "test2"):
-                    self.install_test(model_id)
+                elif model_id == "sd_15_square":
+                    install_succeeded = self.dl_sd_15_square(model_id, only_npu_recompilation)
+                elif model_id in ("test1", "test2"):
+                    install_succeeded = self.install_test(model_id)
                 else:
-                    print("Warning! unknown model_id=", model_id)
+                    raise ValueError(f"Unsupported model installation id: {model_id}")
 
+                if not install_succeeded and not self._is_install_cancelled(model_id):
+                    with self.model_install_status_lock:
+                        has_error = model_id in self.model_install_error_condition
+                    if not has_error:
+                        self._record_install_error(
+                            model_id,
+                            "Model Installation Failed",
+                            "The model installation routine did not complete successfully.",
+                        )
 
-                # if the installation was not cancelled..
-                if "cancelled" not in self.model_install_status[model_id]:
+                if install_succeeded and not genai_id and not self._is_install_cancelled(model_id):
                     try:
-                        # If there was not an error in installation, write some installation info to the install directory.
-                       
-                        if model_id not in self.model_install_error_condition:
-                            for supported_model in self.installable_model_map[model_id]["supported_model_ids"]:
-                                install_subdir = g_supported_model_map[supported_model]["install_subdir"]
-                                full_install_path = os.path.join(self._weight_path, *install_subdir)
+                        install_info = self._get_install_info(model_id)
+                        for supported_model in install_details["supported_model_ids"]:
+                            install_subdir = g_supported_model_map[supported_model]["install_subdir"]
+                            full_install_path = os.path.join(self._weight_path, *install_subdir)
 
-                                if is_subdirectory(full_install_path, self._weight_path):
-                                    # If the install info dictionary is non-empty, write the info.
-                                 
-                                    if self.model_install_status[model_id]["install_info"]:
-                                        file_name = "install_info.json"
-                                        with open(os.path.join(full_install_path, file_name), 'w') as json_file:
-                                            json.dump(self.model_install_status[model_id]["install_info"], json_file, indent=4)
-                    except Exception as e:
-                        # print it:
+                            if is_subdirectory(full_install_path, self._weight_path) and install_info:
+                                file_name = "install_info.json"
+                                os.makedirs(full_install_path, exist_ok=True)
+                                with open(os.path.join(full_install_path, file_name), "w") as json_file:
+                                    json.dump(install_info, json_file, indent=4)
+                    except Exception:
                         traceback.print_exc()
-
-                        # .. but also capture it as a string
                         tb_str = traceback.format_exc()
+                        self._record_install_error(model_id, "Post Install Routine Failed", tb_str)
 
-                        self.model_install_error_condition[model_id] = {}
-                        self.model_install_error_condition[model_id]["summary"] = "Post Install Routine Failed"
-                        self.model_install_error_condition[model_id]["details"] = tb_str
+                if self._is_install_cancelled(model_id):
+                    self._finish_install(model_id, ModelInstallState.CANCELLED, "Cancelled")
+                    return False
 
-                # Notify the next thread in the queue
-                self.install_lock.notify_all()
+                with self.model_install_status_lock:
+                    install_failed = model_id in self.model_install_error_condition
+                if install_failed:
+                    self._finish_install(model_id, ModelInstallState.FAILED, "Installation failed")
+                    return False
 
-            with self.model_install_status_lock:
-                self.model_install_status.pop(model_id)
-
-        except Exception as e:
-            # note, this should only happen if there is an exception thrown *inside* of this
-            # this function.
+                self._finish_install(model_id, ModelInstallState.COMPLETED, "Installation complete", 100.0)
+                print("Done!")
+                return True
+        except Exception:
             print("Exception within install_model routine:")
-            # print it:
             traceback.print_exc()
-
-            # .. but also capture it as a string
             tb_str = traceback.format_exc()
+            self._record_install_error(model_id, "General Install Routine Failed", tb_str)
+            self._finish_install(model_id, ModelInstallState.FAILED, "Installation failed")
+            return False
 
-            if model_id not in self.model_install_error_condition:
-                self.model_install_error_condition[model_id] = {}
-                self.model_install_error_condition[model_id]["summary"] = "General Install Routine Failed"
-                self.model_install_error_condition[model_id]["details"] = tb_str
-
-        print("Done!")
+    def _finish_install(self, model_id, state, status, percent=None):
+        self._update_install_status(model_id, state, status, percent)
 
     def dl_sd_15_square(self, model_id, only_npu_recompilation=False):
         repo_id = "Intel/sd-1.5-square-quantized"
@@ -1261,12 +1204,19 @@ class ModelManager:
         if only_npu_recompilation is False:
             print("Downloading Intel/sd-1.5-square-quantized Models")
             download_success = self._download_model(model_id)
+
+        if not download_success or self._is_install_cancelled(model_id):
+            return False
         
         if npu_is_available: 
             if download_success:
                 try:
-                    self.model_install_status[model_id]["status"] = "Compiling models for NPU..."
-                    self.model_install_status[model_id]["percent"] = 0.0
+                    self._update_install_status(
+                        model_id,
+                        ModelInstallState.COMPILING,
+                        "Compiling models for NPU...",
+                        0.0,
+                    )
                     text_future = None
                     unet_int8_future = None
                     unet_int8a16_future = None
@@ -1348,11 +1298,16 @@ class ModelManager:
                         num_futures = len(sd15_futures)
                         perc_increment = 100.0 / num_futures
 
-                        self.model_install_status[model_id]["percent"] = 0.0
+                        self._update_install_status(
+                            model_id,
+                            ModelInstallState.COMPILING,
+                            "Compiling models for NPU...",
+                            0.0,
+                        )
                         for model_name, model_future in sd15_futures.items():
                             if model_future is not None:
                                 model_future.result() 
-                                self.model_install_status[model_id]["percent"] += perc_increment
+                                self._increment_install_percent(model_id, perc_increment)
 
                     # Copy shared models to INT8 and FP8 directories
                     for blob_name in shared_models:
@@ -1367,7 +1322,11 @@ class ModelManager:
                             )
 
                     # Record the npu_driver version that we used to create the blobs.
-                    self.model_install_status[model_id]["install_info"]["npu_blob_driver_version"] = self._npu_driver_version
+                    self._update_install_info(
+                        model_id,
+                        "npu_blob_driver_version",
+                        self._npu_driver_version,
+                    )
 
                     config_fp_16 = { 	"power modes supported": "yes",
                                             "best performance" : ["GPU","GPU","GPU","GPU"],
@@ -1386,16 +1345,15 @@ class ModelManager:
                     }
                     
 
-                except Exception as e:
-                    # print it:
+                except Exception:
                     traceback.print_exc()
-
-                    # .. but also capture it as a string
                     tb_str = traceback.format_exc()
-
-                    self.model_install_error_condition[model_id] = {}
-                    self.model_install_error_condition[model_id]["summary"] = "NPU Compilation Routine Failed"
-                    self.model_install_error_condition[model_id]["details"] = tb_str
+                    self._record_install_error(
+                        model_id,
+                        "NPU Compilation Routine Failed",
+                        tb_str,
+                    )
+                    return False
         # Specify the file name
         file_name = "config.json"
 
@@ -1408,96 +1366,4 @@ class ModelManager:
         if npu_arch.is_at_least(NPUArchitecture.ARCH_5000):
             with open(os.path.join(install_location, model_fp8, file_name), 'w') as json_file:
                 json.dump(config_fp8, json_file, indent=4)
-
-    def dl_sd_15_LCM(self, model_id, only_npu_recompilation=False):
-        repo_id = "Intel/sd-1.5-lcm-openvino"
-        model_1 = "square_lcm"
-        model_2 = None
-
-        install_location=self._install_location
-        core = self._core
-        npu_arch = self._npu_arch
-        npu_is_available = self._npu_is_available
-
-        download_success = True
-
-        # If we are only recompiling the NPU models, don't download.
-        if only_npu_recompilation is False:
-            print("Downloading Intel/sd-1.5-lcm-openvino")
-            download_success = self._download_model(model_id)
-
-        # Default config is that everything should be on GPU, if we have it.
-        if "GPU" in core.get_available_devices():
-            config = { 	"power modes supported": "No",
-                        "best performance" : ["GPU","GPU","GPU"]
-                     }
-        else:
-            config = { 	"power modes supported": "No",
-                        "best performance" : ["CPU","CPU","CPU"]
-                     }
-
-        if npu_is_available:
-            if download_success:
-                try:
-                    self.model_install_status[model_id]["status"] = "Compiling models for NPU..."
-                    self.model_install_status[model_id]["percent"] = 0.0
-                    text_future = None
-                    unet_future = None
-                    vae_de_future = None
-
-                    if npu_arch == NPUArchitecture.ARCH_3720:
-                        models_to_compile = [ "unet", "text_encoder"]
-                        sd15_futures = {
-                            "text_encoder" : text_future,
-                            "unet" : unet_future,
-                        }
-                    else:
-                        models_to_compile = [ "unet" , "vae_decoder", "text_encoder" ]
-                        sd15_futures = {
-                            "text_encoder" : text_future,
-                            "unet" : unet_future,
-                            "vae_decoder" : vae_de_future
-                        }
-
-
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-                        for model_name in models_to_compile:
-                            model_path = os.path.join(install_location, "stable-diffusion-1.5", model_1, model_name + ".xml")
-                            output_path = os.path.join(install_location,"stable-diffusion-1.5", model_1, model_name + ".blob")
-                            print(f"Creating NPU model for {model_name}")
-                            sd15_futures[model_name] = executor.submit(compile_and_export_model, core, model_path, output_path)
-
-                        num_futures = len(sd15_futures)
-                        perc_increment = 100.0 / num_futures
-
-                        self.model_install_status[model_id]["percent"] = 0.0
-                        for model_name, model_future in sd15_futures.items():
-                            model_future.result()
-                            self.model_install_status[model_id]["percent"] += perc_increment
-
-                    # Save the npu_driver version that we used to create the blobs.
-                    self.model_install_status[model_id]["install_info"]["npu_blob_driver_version"] = self._npu_driver_version
-
-                    # Write out config file. GPU used for VAE in all cases.
-                    config = { 	"power modes supported": "yes",
-                                    "best performance" : ["GPU","GPU","GPU"],
-                                            "balanced" : ["GPU","NPU","GPU"],
-                               "best power efficiency" : ["NPU","NPU","GPU"]
-                        }
-
-                except Exception as e:
-                    # print it:
-                    traceback.print_exc()
-
-                    # .. but also capture it as a string
-                    tb_str = traceback.format_exc()
-
-                    self.model_install_error_condition[model_id] = {}
-                    self.model_install_error_condition[model_id]["summary"] = "NPU Compilation Routine Failed"
-                    self.model_install_error_condition[model_id]["details"] = tb_str
-        # Specify the file name
-        file_name = "config.json"
-
-        # Write the data to a JSON file
-        with open(os.path.join(install_location, "stable-diffusion-1.5", model_1, file_name), 'w') as json_file:
-            json.dump(config, json_file, indent=4)
+        return True

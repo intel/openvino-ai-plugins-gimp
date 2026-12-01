@@ -1,0 +1,167 @@
+import json
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+from PIL import Image
+
+from gimpopenvino.install_utils import NPUArchitecture
+from gimpopenvino.plugins.openvino_utils.tools import genai_models as registry
+from gimpopenvino.plugins.openvino_utils.tools.model_management_server import run_connection_routine
+from gimpopenvino.plugins.openvino_utils.tools.model_manager import ModelManager
+from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov.stable_diffusion_engine_genai import GenAIEngine
+
+
+def snapshot(path, family, exported):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "model_index.json").write_text(json.dumps({"_class_name": family}))
+    if exported:
+        component = path / "vae_decoder"
+        component.mkdir()
+        (component / "openvino_model.xml").touch()
+        (component / "openvino_model.bin").touch()
+
+
+class GenAIModelsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.weights = Path(tmp.name)
+        self.key = "an_unrecognizable_id"
+        self.patch(mock.patch.dict(registry.CATALOG, {self.key: {
+            "name": "New checkpoint", "repo": "example/checkpoint", "defaults": {"steps": 3},
+        }}))
+        core = self.patch(mock.patch("openvino.Core")).return_value
+        core.available_devices = ["CPU"]
+        core.get_available_devices.return_value = core.available_devices
+        self.manager = ModelManager(self.weights, NPUArchitecture.ARCH_NONE, False)
+        self.pipe = mock.Mock()
+        self.pipe.get_generation_config.return_value = SimpleNamespace(
+            height=64, width=128, num_inference_steps=18, guidance_scale=5.0)
+        self.pipe.generate.return_value = SimpleNamespace(data=np.zeros((1, 64, 128, 3), dtype=np.uint8))
+        self.text = self.patch(mock.patch("openvino_genai.Text2ImagePipeline", return_value=self.pipe))
+        self.paint = self.patch(mock.patch("openvino_genai.InpaintingPipeline", return_value=self.pipe))
+
+    def patch(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def download(self, family, exported):
+        def fake(repo, install_id, dest, exclude):
+            snapshot(dest, family, exported)
+            self.manager._update_install_info(install_id, "hf_repo_id", repo)
+            return False
+        self.manager._download_hf_repo = fake
+
+    def test_catalog_only_entry_installs_preexported_ir_lists_and_generates(self):
+        self.download("StableDiffusionXLPipeline", True)
+        with mock.patch("subprocess.run", side_effect=AssertionError("unexpected conversion")):
+            self.assertTrue(self.manager.install_model(self.key))
+        model = registry.find_model(self.weights, self.key)
+        self.assertEqual(json.loads((model.path / "install_info.json").read_text())["hf_repo_id"], "example/checkpoint")
+        installed, offers = self.manager.get_all_model_details()
+        self.assertEqual([m["id"] for m in installed], [self.key])
+        self.assertEqual(next(m for m in offers if m["id"] == self.key)["install_status"], "installed")
+        spec = installed[0]["spec"]
+        self.assertEqual((spec["steps"], spec["guidance"], spec["power_modes"]), (3, 5.0, ["best performance"]))
+        engine = GenAIEngine(model, ["CPU"] * 3)
+        output = engine("a tree", negative_prompt="fog", seed=17)
+        self.assertEqual(output.size, (128, 64))
+        self.pipe.generate.assert_called_with("a tree", negative_prompt="fog", rng_seed=17,
+                                              num_inference_steps=3, guidance_scale=5.0, width=128, height=64)
+
+    def test_local_export_needs_no_marker_and_inpaint_uses_mask_and_strength(self):
+        path = self.weights / "user" / "My Export"
+        snapshot(path, "FluxFillPipeline", True)
+        snapshot(self.weights / "raw", "StableDiffusionPipeline", False)
+        snapshot(self.weights / ".genai-install-test" / "export", "FluxFillPipeline", True)
+        installed, _ = self.manager.get_all_model_details()
+        self.assertEqual(len(installed), 1)
+        self.assertEqual(installed[0]["spec"]["kind"], "inpainting")
+        model = registry.find_model(self.weights, installed[0]["id"])
+        self.assertEqual(model.path, path)
+        image = self.weights / "image.png"
+        mask = self.weights / "mask.png"
+        Image.new("RGB", (192, 96)).save(image)
+        Image.new("L", (192, 96)).save(mask)
+        engine = GenAIEngine(model, ["CPU"] * 3)
+        engine("paint", image_path=image, mask_path=mask, seed=2, strength=0.6, negative_prompt="ignored")
+        args, kwargs = self.pipe.generate.call_args
+        self.assertEqual([tuple(t.shape) for t in args[1:]], [(1, 96, 192, 3)] * 2)
+        self.assertEqual((kwargs["width"], kwargs["height"], kwargs["strength"], kwargs["rng_seed"]),
+                         (192, 96, 0.6, 2))
+        self.assertNotIn("negative_prompt", kwargs)
+        self.text.assert_not_called()
+
+    def test_failed_conversion_keeps_previous_folder_and_can_retry(self):
+        model = registry.catalog_model(self.weights, self.key)
+        model.path.mkdir(parents=True)
+        previous = model.path / "previous"
+        previous.touch()
+        self.download("StableDiffusionXLInpaintPipeline", False)
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 3)):
+            self.assertFalse(self.manager.install_model(self.key))
+        self.assertIn("Optimum export failed", self.manager.get_error_details(self.key)[1])
+        self.assertTrue(previous.exists())
+        self.assertFalse(list(model.path.parent.glob(".genai-install-*")))
+
+        def export(cmd, **kwargs):
+            self.assertEqual(cmd[cmd.index("--task") + 1], "image-to-image")
+            snapshot(Path(cmd[-1]), "StableDiffusionXLInpaintPipeline", True)
+            return subprocess.CompletedProcess(cmd, 0)
+        with mock.patch("subprocess.run", side_effect=export):
+            self.assertTrue(self.manager.install_model(self.key))
+        self.assertFalse(previous.exists())
+        self.paint.assert_called_once()
+
+    def test_cancellation_after_compile_does_not_publish(self):
+        self.download("StableDiffusionPipeline", True)
+        self.pipe.compile.side_effect = lambda *a, **kw: self.manager.cancel_install(self.key)
+        self.assertFalse(self.manager.install_model(self.key))
+        self.assertEqual(self.manager.get_install_status(self.key)["state"], "cancelled")
+        self.assertFalse(registry.catalog_model(self.weights, self.key).path.exists())
+
+    def test_bad_export_does_not_hide_other_models(self):
+        broken = self.weights / "broken"
+        snapshot(broken, "UnknownPipeline", True)
+        snapshot(self.weights / "working", "StableDiffusionPipeline", True)
+        self.text.side_effect = lambda path: self.pipe if Path(path) != broken else self.unsupported()
+        with self.assertLogs(level="WARNING") as logs:
+            installed, _ = self.manager.get_all_model_details()
+        self.assertEqual([m["name"] for m in installed], ["working"])
+        self.assertIn(str(broken), logs.output[0])
+
+    @staticmethod
+    def unsupported():
+        raise RuntimeError("Unsupported pipeline")
+
+    def test_existing_power_profile_never_selects_an_unavailable_device(self):
+        model = registry.catalog_model(self.weights, "sdxl_turbo_square")
+        model.path.mkdir(parents=True)
+        (model.path / "config.json").write_text(json.dumps({
+            "power modes supported": "yes", "balanced": ["CPU", "NPU", "GPU"],
+        }))
+        devices = ["CPU", "GPU.0", "GPU.1", "NPU"]
+        self.assertEqual(model.profiles(devices, "4000")["balanced"], ["CPU", "NPU", "GPU.1"])
+        self.assertNotIn("balanced", model.profiles(devices, "3720"))
+        self.assertEqual(model.profiles(["CPU"], "0000"), {"best performance": ["CPU"] * 3})
+
+    def test_model_details_transport_carries_complete_spec(self):
+        models = [[{"id": "local", "name": "model" * 1500, "spec": {"kind": "inpainting"}}], []]
+        server, client = socket.socketpair()
+        manager = mock.Mock()
+        manager.get_all_model_details.return_value = models
+        worker = threading.Thread(target=run_connection_routine, args=(manager, server))
+        worker.start()
+        with client, client.makefile("rb") as stream:
+            client.sendall(b"get_all_model_details_v2")
+            size = int.from_bytes(stream.read(4), "big")
+            self.assertEqual(json.loads(stream.read(size)), models)
+        worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())

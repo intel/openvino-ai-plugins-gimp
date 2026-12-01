@@ -58,7 +58,12 @@ def main():
 
                 if ch in user_choice_to_model_id:
                     install_details = user_choice_to_model_id[ch]
-                    model_manager.install_model(install_details["id"])
+                    model_id = install_details["id"]
+                    if not model_manager.install_model(model_id):
+                        summary, details = model_manager.get_error_details(model_id)
+                        print(f"Failed to install {install_details['name']}: {summary}")
+                        if details != "None":
+                            print(details)
                 else:
                     print(f"Invalid choice: {ch.strip()}")
     except Exception as e:
