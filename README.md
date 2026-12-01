@@ -17,6 +17,7 @@
     * SD 3.0 Medium
     * SD 3.5 Medium Turbo
     * FLUX.1 Schnell [INT4]
+    * [FLUX.2 Klein 4B [FP16]](./Docs/GIMP_StableDiffusion_Usage.md#flux-text-to-image-models)
     * [Other locally exported OpenVINO GenAI image models](./Docs/GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model)
     
 4. [FastSD](https://github.com/rupeshs/fastsdcpu) 
@@ -52,16 +53,18 @@ The plugins require GIMP 3.0 or newer. This plugin is tested on Ubuntu 24.04. Us
 For detailed steps and tips please refer to [Linux Installation Guide](./Docs/linux_install_guide.md).
 
 # OpenVINO™ Image Generator Plugin with Stable Diffusion
-#### Power Mode is enabled for int8 SD models and systems that has a "NPU" only 
+Open **Model** to install a model before generating. The [Stable Diffusion guide](./Docs/GIMP_StableDiffusion_Usage.md) covers the shared GUI/CLI catalog, local OpenVINO exports, and installation errors. FastSD uses a separate model manager.
+
 #### A. Prompt to Image
 1. You can start with a blank canvas or create/choose a layer
 2. Select Stable Diffusion from the drop down list in layers -> OpenVINO-AI-Plugins
-3. Choose the desired Model and Power Mode from the drop down list.
-4. Click on "Load Models" to compile & load the model on the device. Wait for it to complete. Please note that you need to perform this step only if you change the model or device or both. For any subsequent runs just click "Run Inference"
+3. Choose an installed model. Under **Advanced Settings**, **Power Mode** appears only if the model and available devices offer more than one profile.
+4. Click **Load Models** and wait for it to finish. Load again if you change the model or power mode; otherwise, use **Generate** for subsequent prompts.
 5. Enter prompt and other parameters
 6. Click on “Generate”. Wait for the total inference steps to get completed.
 
 #### B. Image to Image
+These steps apply to models that show **Use Initial Image**. The GenAI FLUX entries generate from a text prompt; they do not expose reference-image editing.
 1. Create or choose a layer or open an image
 2. Follow steps 2,3,4,5 from section A.
 3. Select "Use Initial Image"

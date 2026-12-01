@@ -112,4 +112,6 @@ Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.
 
     The script detects the installed GIMP version and copies the plugins into that version's plugin folder, e.g. `%APPDATA%\GIMP\3.2\plug-ins` for GIMP 3.2. Add `-i` to also download Stable Diffusion models, or `--gimp-version X.Y` (e.g. `--gimp-version 3.0`) to install for a specific GIMP version. If you later upgrade GIMP to a new minor version (e.g. 3.0 to 3.2), run `install.bat` again.
 
+    To install a model later, use the **Model** button in the Stable Diffusion dialog, or run `gimpenv3\Scripts\python.exe openvino-ai-plugins-gimp\model_setup.py` from `C:\Users\Public\GIMP` for the layout above. Both offer the same [FLUX models](./GIMP_StableDiffusion_Usage.md#flux-text-to-image-models).
+
 - After creating python environment, gimpenv3, and downloaded necessary packages, you can now launch GIMP application. See the [Usage Guide](GIMP_StableDiffusion_Usage.md) for running Stable Diffusion example.

@@ -114,7 +114,7 @@ To add Stable Diffusion models at any time, run the model downloader again:
 ```sh
 $HOME/GIMP/gimpenv3/bin/python3 $HOME/GIMP/openvino-ai-plugins-gimp/model_setup.py
 ```
-Models are stored in `~/openvino-ai-plugins-gimp`. This is a separate folder from the repo you cloned into `$HOME/GIMP/openvino-ai-plugins-gimp`; it holds only the models (in `weights`) and temporary download files (in `mms_tmp`), and is kept when you update or reinstall the plugins. To store models somewhere else, set the `GIMP_OPENVINO_MODELS_PATH` environment variable before installing and when starting GIMP.
+Models are stored in `~/openvino-ai-plugins-gimp/weights`, separate from the Git checkout, and are kept when you update or reinstall the plugins. To change the model base directory, set `GIMP_OPENVINO_MODELS_PATH` before installation and use the same value when running the downloader or starting GIMP. See the [Stable Diffusion guide](./GIMP_StableDiffusion_Usage.md#flux-text-to-image-models) for the FLUX downloads and their disk requirements.
 
 ### Start GIMP
 A GIMP built from source in `/usr/local` needs these environment variables **every time it starts**, so put them in a small launcher script:

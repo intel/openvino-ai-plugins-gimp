@@ -28,10 +28,28 @@ After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now star
     ![](figs/stable-diffusion_model4.png)
     
     >**Notes:**
-    > - The downloaded models include INT8, INT8A16, and FP16 precision
-    > - Weights is saved at `C:\Users\<user_name>\openvino-ai-plugins-gimp\weights`.
+    > - The SD 1.5 Square installer provides multiple precision variants. Other entries install the precision shown in their name.
+    > - By default, weights are stored under `~/openvino-ai-plugins-gimp/weights` on Linux or `%USERPROFILE%\openvino-ai-plugins-gimp\weights` on Windows.
 
+You can also run `python model_setup.py` from the repository root in the plug-in's Python environment. It uses the same catalog as the **Model** window. Enter the number next to the model name in *your* menu; enter `0` to exit.
 
+### FLUX text-to-image models
+
+| Select in Model Manager | Model ID (for the CLI) | What gets installed | Default steps / guidance |
+| --- | --- | --- | --- |
+| FLUX.1 Schnell [INT4] | `flux_1_schnell_int4` | [OpenVINO's INT4 export](https://huggingface.co/OpenVINO/FLUX.1-schnell-int4-ov); no conversion needed | 4 / 0.0 |
+| FLUX.2 Klein 4B [FP16] | `flux_2_klein_4b` | [Black Forest Labs' Diffusers checkpoint](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B); converted locally to FP16 with Optimum Intel | 4 / 1.0 |
+
+For **Klein**, allow about **16 GB for the source download**, plus space for the FP16 export and compilation cache. The installer skips the duplicate root checkpoint but downloads the components needed for conversion. You do not need to run an export command yourself.
+
+After installation, open **Layer → OpenVINO-AI-Plugins → Stable Diffusion** without a layer mask. Select **FLUX.2 Klein 4B [FP16]**, click **Load Models**, enter a prompt, then click **Generate**. Its preset is 512×512. Both FLUX entries hide the negative prompt and initial-image controls. In contrast, SDXL Base accepts a negative prompt, and GenAI inpainting models appear when the layer has a mask. **Advanced Settings** lets you adjust steps and guidance within the selected model's range.
+
+For other models, start with **Advanced Settings** off to use their presets: SD 1.5 LCM uses four steps and SDXL Turbo uses two. When you generate with advanced settings on, the dialog remembers your steps and guidance for that model without applying them to other models.
+
+### If installation or startup fails
+
+- GenAI models are downloaded, converted if necessary, and compiled in a temporary directory. The finished model is moved into place only after success. If an install fails, read the details in the **Model** window (or the `model_setup.py` terminal output), correct the problem, and retry. A failed or cancelled GenAI install does not replace a previous export.
+- If an updated catalog or dialog does not appear, reinstall the plug-ins from the updated checkout and fully quit and restart GIMP. An older model-manager process may still be serving the previous version. GIMP's **Windows → Dockable Dialogs → Error Console** shows GIMP messages; on Linux, launch GIMP from a terminal with `gimp --verbose --console-messages` to see Python startup errors as well.
 
 ## Adding a GenAI image model
 
@@ -53,7 +71,7 @@ Use a unique lowercase ID. By default it is also the install ID and the director
 
 Both `model_setup.py` and the GIMP Model Manager use this catalog. They use exported IR directly or convert a Diffusers repo with Optimum, compile for the default device, and publish the finished model. Generation settings come from GenAI unless overridden in `defaults`. New entries use GPU if present, otherwise CPU; use `split_devices` (and, if needed, `exclude_npu`) only for models tested with mixed-device inference. Restart GIMP after installing a new plug-in version.
 
-To check a model without opening GIMP, run `python testcases/StableDiffusion/stable_diffusion_engine_tc.py --list` in the installed environment, then `python testcases/StableDiffusion/stable_diffusion_engine_tc.py -m MODEL_ID -d CPU -niter 1 -si`. For inpainting also supply `--init-image` and `--mask-image`.
+To check an install without opening GIMP, follow the [standalone examples](../testcases/StableDiffusion/README.md#try-a-genai-model). `--list` reports installed models and the IDs assigned to discovered local exports.
 
 ## Execute Stable-Diffusion – Stable Diffusion 1.5 INT8A16
 

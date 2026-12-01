@@ -26,7 +26,7 @@ openvino-ai-plugins-gimp\install.bat --install_models
     ![](../../Docs/figs/standalone1.png) 
 
     B. Already installed but needs recompiling.  <br/>
-    If you have already downloaded the models, it will show as Installed. If you need to recompile just choose it again <br/>
+    For a legacy installation that uses NPU blobs, select it again if the blobs need recompiling after a driver change. Selecting an already installed GenAI model does not force a new export. <br/>
 
     ![](../../Docs/figs/standalone2.png) 
 
@@ -46,6 +46,17 @@ python openvino-ai-plugins-gimp\testcases\StableDiffusion\stable_diffusion_engin
 ``` 
 You should see the following output:
   ![](../../Docs/figs/standalone3.png) 
+
+### Try a GenAI model
+
+From the **repository root** with the plug-in environment active, install the model using `python model_setup.py` or the GIMP Model Manager. List the installed models, then run one by its ID:
+
+```sh
+python -m testcases.StableDiffusion.stable_diffusion_engine_tc --list
+python -m testcases.StableDiffusion.stable_diffusion_engine_tc -m flux_2_klein_4b -d CPU -pp "A blue ceramic bowl" -seed 42 -si
+```
+
+`-si` saves the image in the current directory. With no `-niter` or `-g` override, the runner uses the model's preset: four steps and guidance 1.0 for Klein. Use `-m flux_1_schnell_int4` to try the pre-exported Schnell model instead. For a different weights root, pass `-bp "/path/to/weights"` to **both** commands, not the path to one model. For inpainting, also supply `--init-image` and `--mask-image` with same-size inputs.
 
 ### Example 1: Defaults 
 Default options for INT8 on NPU
