@@ -74,9 +74,9 @@ def discover(weights):
         if "model_index.json" not in files:
             continue
         path = Path(folder)
-        dirs.clear()
         if not has_openvino_components(path):
             continue
+        dirs.clear()
         if path in known:
             yield known[path]
         else:

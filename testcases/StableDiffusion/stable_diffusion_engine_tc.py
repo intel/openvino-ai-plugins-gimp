@@ -316,7 +316,7 @@ def main() -> int:
     # Optional power-mode config (non-FastSD)
     if genai:
         profiles = genai.profiles(available_devices, get_npu_architecture(Core()).value)
-        execution_devices = profiles[args.power_mode.lower()]
+        execution_devices = profiles.get(args.power_mode.lower(), profiles["best performance"])
     elif not use_fastsd and args.power_mode and os.path.exists(model_config_file_name):
         try:
             with open(model_config_file_name, "r", encoding="utf-8") as f:

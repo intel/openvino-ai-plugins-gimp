@@ -55,6 +55,11 @@ class ModelInstallLifecycleTests(unittest.TestCase):
             self.assertTrue(is_terminal_install_state(state))
 
     def test_python314_optimum_fix_wraps_normalized_config_partial(self):
+        import sys
+
+        if sys.version_info < (3, 14):
+            self.skipTest("The compatibility fix applies only to Python 3.14+")
+
         from optimum.utils.normalized_config import NormalizedConfig
 
         apply_python314_fix()
