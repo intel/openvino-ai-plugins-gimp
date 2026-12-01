@@ -517,7 +517,7 @@ def run(procedure, run_mode, image, layer, config, data):
 
 
         # status label
-        sd_run_label = Gtk.Label(label="Running Stable Diffusion...")
+        sd_run_label = Gtk.Label(label="Running Image Generation...")
         grid.attach(sd_run_label, 1, 12, 1, 1)
 
         # spinner
@@ -696,7 +696,7 @@ def run(procedure, run_mode, image, layer, config, data):
                                 
                 runner = SDRunner(procedure, image, layer, progress_bar, config_path_output)
 
-                sd_run_label.set_label("Running Stable Diffusion...")
+                sd_run_label.set_label("Running Image Generation...")
                 sd_run_label.show()
                 spinner.start()
                 spinner.show()
@@ -770,9 +770,9 @@ def run(procedure, run_mode, image, layer, config, data):
                 num_steps = sd_option_cache.get("num_infer_steps")
 
                 if runner.current_step == num_steps:
-                    progress_string = "Running Stable Diffusion... Finalizing Generated Image"
+                    progress_string = "Running Image Generation... Finalizing Generated Image"
                 else:
-                    progress_string = "Running Stable Diffusion... (Inference Step " + str(runner.current_step + 1) +  " / " + str(num_steps) + ")"
+                    progress_string = "Running Image Generation... (Inference Step " + str(runner.current_step + 1) +  " / " + str(num_steps) + ")"
 
                 sd_run_label.set_label(progress_string)
                 if num_steps > 0:

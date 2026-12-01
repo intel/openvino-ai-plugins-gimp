@@ -1,4 +1,4 @@
-# Running Stable Diffusion without Installing GIMP
+# Running Image Generation without Installing GIMP
  
 For these instructions, we assume that you have cloned this repo inside `C:\Users\Public\GIMP` directory and that the virtual environment for GIMP is in `C:\Users\Public\GIMP\gimpenv3`. 
 ## Install and Model Setup
