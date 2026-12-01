@@ -61,5 +61,18 @@
     "name": "FLUX.1 Schnell [INT4]",
     "repo": "OpenVINO/FLUX.1-schnell-int4-ov",
     "defaults": {"steps": 4, "guidance": 0.0, "max_guidance": 1.0, "negative_prompt": false}
+  },
+  "flux_2_klein_4b": {
+  "name": "FLUX.2 Klein 4B [FP16]",
+  "repo": "black-forest-labs/FLUX.2-klein-4B",
+  "exclude": ["flux-2-klein-4b.safetensors", "*.jpg"],
+  "defaults": {
+    "width": 512,
+    "height": 512,
+    "steps": 4,
+    "guidance": 1.0,
+    "max_guidance": 1.0,
+    "negative_prompt": false
   }
+}
 }
