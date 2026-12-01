@@ -67,6 +67,12 @@
     "repo": "Qwen/Qwen-Image",
     "defaults": {"width": 1328, "height": 1328, "steps": 50, "guidance": 4.0, "default_negative_prompt": " "}
   },
+  "qwen_image_2_1": {
+    "name": "Qwen-Image-2.1 [FP16]",
+    "repo": "Qwen/Qwen-Image-2.1",
+    "exclude": ["assets/*"],
+    "defaults": {"width": 2048, "height": 2048, "steps": 40, "min_steps": 2, "guidance": 1.0, "default_negative_prompt": " "}
+  },
   "z_image_turbo": {
     "name": "Z-Image-Turbo [FP16]",
     "repo": "Tongyi-MAI/Z-Image-Turbo",

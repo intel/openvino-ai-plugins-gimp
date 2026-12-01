@@ -567,6 +567,7 @@ def run(procedure, run_mode, image, layer, config, data):
             advanced = adv_checkbox.get_active()
             if key != selected:
                 saved = settings.get(key, {})
+                steps_spin.get_adjustment().set_lower(spec.get("min_steps", 1))
                 steps_spin.set_value(saved.get("steps", spec["steps"]))
                 gscale_spin.set_range(0, spec["max_guidance"])
                 gscale_spin.set_value(saved.get("guidance", spec["guidance"]))

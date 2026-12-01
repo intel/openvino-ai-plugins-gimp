@@ -26,6 +26,10 @@ class GenAIEngine:
                  guidance_scale=None, seed=None, image_path=None, mask_path=None,
                  strength=1.0, callback=None, callback_userdata=None):
         spec = self.spec
+        steps = spec["steps"] if num_inference_steps is None else num_inference_steps
+        min_steps = spec.get("min_steps", 1)
+        if steps < min_steps:
+            raise ValueError(f"{self.model.name} requires at least {min_steps} inference steps")
         guidance = spec["guidance"] if guidance_scale is None else guidance_scale
         if not 0 <= guidance <= spec["max_guidance"]:
             raise ValueError(f"Guidance must be between 0 and {spec['max_guidance']}")
@@ -33,8 +37,7 @@ class GenAIEngine:
             # Classifier-free guidance changes the static denoiser batch size.
             self.pipe, _ = open_pipeline(self.model)
             self._compile(guidance)
-        kwargs = {"num_inference_steps": spec["steps"] if num_inference_steps is None else num_inference_steps,
-                  "guidance_scale": guidance}
+        kwargs = {"num_inference_steps": steps, "guidance_scale": guidance}
         if seed is not None:
             kwargs["rng_seed"] = int(seed)
         negative_prompt = negative_prompt or spec.get("default_negative_prompt")

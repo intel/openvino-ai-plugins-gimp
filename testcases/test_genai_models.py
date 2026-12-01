@@ -88,6 +88,20 @@ class GenAIModelsTests(unittest.TestCase):
         engine("a tree", guidance_scale=1.0)
         self.assertNotIn("negative_prompt", self.pipe.generate.call_args.kwargs)
 
+    def test_qwen_image_2_1_preset_and_minimum_steps(self):
+        model = registry.catalog_model(self.weights, "qwen_image_2_1")
+        self.assertEqual(model.entry["repo"], "Qwen/Qwen-Image-2.1")
+        snapshot(model.path, "QwenImage21Pipeline", True)
+        engine = GenAIEngine(model, ["CPU"] * 3)
+        with self.assertRaisesRegex(ValueError, "at least 2"):
+            engine("a tree", num_inference_steps=1)
+        self.pipe.generate.assert_not_called()
+        engine("a tree", negative_prompt="fog")
+        self.pipe.generate.assert_called_with("a tree", num_inference_steps=40, guidance_scale=1.0,
+                                              width=2048, height=2048)
+        engine("a tree", num_inference_steps=2, guidance_scale=4.0)
+        self.assertEqual(self.pipe.generate.call_args.kwargs["negative_prompt"], " ")
+
     def test_z_image_turbo_is_unguided(self):
         model = registry.catalog_model(self.weights, "z_image_turbo")
         snapshot(model.path, "ZImagePipeline", True)

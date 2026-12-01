@@ -95,10 +95,10 @@ setup(
         # transformers <5.10 has a security vulnerability; <5.15.1 emits
         # spurious errors on Python 3.13+. optimum-intel main caps at <5.16.
         "transformers>=5.15.1,<5.16",
-        "diffusers>=0.37.0,<=0.37.1",
+        "diffusers>=0.41.0,<0.42",
         "controlnet-aux>=0.0.6",
-        "openvino>=2026.4",
-        "openvino-genai>=2026.4",
+        "openvino>=2026.5",
+        "openvino-genai>=2026.5",
         "protobuf",
         "psutil",
         "matplotlib",
