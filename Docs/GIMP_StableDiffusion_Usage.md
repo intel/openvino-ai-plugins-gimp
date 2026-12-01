@@ -46,15 +46,16 @@ After installation, open **Layer → OpenVINO-AI-Plugins → Stable Diffusion** 
 
 For other models, start with **Advanced Settings** off to use their presets: SD 1.5 LCM uses four steps and SDXL Turbo uses two. When you generate with advanced settings on, the dialog remembers your steps and guidance for that model without applying them to other models.
 
-### Z-Image-Turbo
+### Qwen-Image and Z-Image-Turbo
 
-Install this text-to-image model from **Model Manager** or `python model_setup.py`. The installer downloads the original Diffusers checkpoint and converts it to FP16 locally. The size below is for the source only: allow additional disk space for the export and compilation cache. OpenVINO GenAI 2026.4 or newer is required.
+Both are text-to-image models. Install either from **Model Manager** or `python model_setup.py`. The installer downloads the original Diffusers checkpoint and converts it to FP16 locally. The sizes below are for the source only: allow additional disk space for the export and compilation cache. OpenVINO GenAI 2026.4 or newer is required.
 
 | Select in Model Manager | Model ID | Source download | Size | Steps | Guidance |
 | --- | --- | --- | --- | --- | --- |
+| Qwen-Image [FP16] | `qwen_image` | [Qwen/Qwen-Image](https://huggingface.co/Qwen/Qwen-Image), about 58 GB | 1328 x 1328 | 50 | 4.0 |
 | Z-Image-Turbo [FP16] | `z_image_turbo` | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), about 33 GB | 1024 x 1024 | 9 | 0.0 |
 
-Open **Stable Diffusion** on a layer without a mask, select the installed model, and click **Load Models**. Turbo is distilled for unguided generation and does not use a negative prompt.
+Open **Stable Diffusion** on a layer without a mask, select the installed model, and click **Load Models**. Qwen accepts a negative prompt; leaving it blank still applies guidance. Turbo is distilled for unguided generation and does not use a negative prompt.
 
 ### If installation or startup fails
 

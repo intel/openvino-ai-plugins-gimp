@@ -76,6 +76,18 @@ class GenAIModelsTests(unittest.TestCase):
         self.pipe.generate.assert_called_with("a tree", negative_prompt="fog", rng_seed=17,
                                               num_inference_steps=3, guidance_scale=5.0, width=128, height=64)
 
+    def test_qwen_image_keeps_cfg_active_without_a_user_negative_prompt(self):
+        model = registry.catalog_model(self.weights, "qwen_image")
+        snapshot(model.path, "QwenImagePipeline", True)
+        engine = GenAIEngine(model, ["CPU"] * 3)
+        engine("a tree")
+        self.pipe.generate.assert_called_with("a tree", negative_prompt=" ", num_inference_steps=50,
+                                              guidance_scale=4.0, width=1328, height=1328)
+        engine("a tree", negative_prompt="fog")
+        self.assertEqual(self.pipe.generate.call_args.kwargs["negative_prompt"], "fog")
+        engine("a tree", guidance_scale=1.0)
+        self.assertNotIn("negative_prompt", self.pipe.generate.call_args.kwargs)
+
     def test_z_image_turbo_is_unguided(self):
         model = registry.catalog_model(self.weights, "z_image_turbo")
         snapshot(model.path, "ZImagePipeline", True)

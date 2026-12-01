@@ -37,6 +37,7 @@ class GenAIEngine:
                   "guidance_scale": guidance}
         if seed is not None:
             kwargs["rng_seed"] = int(seed)
+        negative_prompt = negative_prompt or spec.get("default_negative_prompt")
         if negative_prompt and spec["negative_prompt"] and guidance > 1:
             kwargs["negative_prompt"] = negative_prompt
         if callback:

@@ -62,6 +62,11 @@
     "repo": "OpenVINO/FLUX.1-schnell-int4-ov",
     "defaults": {"steps": 4, "guidance": 0.0, "max_guidance": 1.0, "negative_prompt": false}
   },
+  "qwen_image": {
+    "name": "Qwen-Image [FP16]",
+    "repo": "Qwen/Qwen-Image",
+    "defaults": {"width": 1328, "height": 1328, "steps": 50, "guidance": 4.0, "default_negative_prompt": " "}
+  },
   "z_image_turbo": {
     "name": "Z-Image-Turbo [FP16]",
     "repo": "Tongyi-MAI/Z-Image-Turbo",
