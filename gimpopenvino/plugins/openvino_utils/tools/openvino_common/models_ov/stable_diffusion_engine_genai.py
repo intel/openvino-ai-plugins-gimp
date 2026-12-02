@@ -50,15 +50,25 @@ class GenAIEngine:
             kwargs["callback"] = on_step
 
         inputs = []
+        crop_box = None
         if spec["kind"] == "inpainting":
             if not image_path or not mask_path:
                 raise ValueError("Inpainting requires both an image and a mask")
             with Image.open(image_path) as image, Image.open(mask_path) as mask:
                 if image.size != mask.size:
                     raise ValueError("The mask must be the same size as the input image")
-                inputs = [ov.Tensor(np.asarray(im.convert("RGB"))[None]) for im in (image, mask)]
-                kwargs.update(strength=strength, width=max(16, image.width // 16 * 16),
-                              height=max(16, image.height // 16 * 16))
+                width, height = image.size
+                pad_width, pad_height = -width % 16, -height % 16
+                image_pixels = np.asarray(image.convert("RGB"))
+                mask_pixels = np.asarray(mask.convert("RGB"))
+                if pad_width or pad_height:
+                    padding = ((0, pad_height), (0, pad_width), (0, 0))
+                    image_pixels = np.pad(image_pixels, padding, mode="edge")
+                    mask_pixels = np.pad(mask_pixels, padding, mode="constant", constant_values=0)
+                    crop_box = (0, 0, width, height)
+                inputs = [ov.Tensor(pixels[None]) for pixels in (image_pixels, mask_pixels)]
+                kwargs.update(strength=strength, width=width + pad_width, height=height + pad_height)
         elif self.static:
             kwargs.update(width=spec["width"], height=spec["height"])
-        return Image.fromarray(self.pipe.generate(prompt, *inputs, **kwargs).data[0])
+        result = Image.fromarray(self.pipe.generate(prompt, *inputs, **kwargs).data[0])
+        return result.crop(crop_box) if crop_box is not None else result

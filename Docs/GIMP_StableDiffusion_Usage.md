@@ -108,6 +108,8 @@ Follow these steps to run the Stable Diffusion 1.5 INT8A16 model. For other work
 
 - Select the model and desired **Power Mode**, then click **Load Models**.
 
+  The progress bar pulses while the model loads or compiles; it does not estimate a percentage. When the model is ready, the bar disappears and **Generate** becomes available. During generation, the bar tracks inference steps.
+
     ![](figs/gimp_load_model.png)
 
     > **Notes:** It takes time in this step. 

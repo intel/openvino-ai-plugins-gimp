@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import requests
+from filelock import FileLock
 
 from gimpopenvino.plugins.openvino_utils.tools.model_install_state import (
     ModelInstallState,
@@ -144,7 +145,6 @@ class ModelInstallLifecycleTests(unittest.TestCase):
                 "The model installation routine did not complete successfully.",
             )
             self.assertEqual(manager.get_error_details("sd_15_portrait"), expected_error)
-            self.assertEqual(manager.get_error_details("sd_15_portrait"), expected_error)
 
             manager._download_model.return_value = True
             self.assertTrue(manager.install_model("sd_15_portrait"))
@@ -152,6 +152,27 @@ class ModelInstallLifecycleTests(unittest.TestCase):
                 manager.get_error_details("sd_15_portrait"),
                 ("None", "None"),
             )
+
+    def test_install_lock_contention_is_reported_and_retryable(self):
+        with tempfile.TemporaryDirectory() as weight_path:
+            manager = self.make_manager(weight_path)
+            model_id = "sd_15_portrait"
+            cache = manager._download_cache(model_id)
+            cache.mkdir(parents=True)
+            partial = cache / "partial-download"
+            partial.touch()
+
+            with FileLock(cache.parent / f"{model_id}.lock", timeout=0):
+                self.assertFalse(manager.install_model(model_id))
+                status = manager.get_install_status(model_id)
+                self.assertEqual(status["state"], ModelInstallState.FAILED.value)
+                self.assertEqual(status["status"], "Already installing in another process")
+                self.assertEqual(manager.get_error_details(model_id)[0], status["status"])
+                manager._download_model.assert_not_called()
+                self.assertTrue(partial.is_file())
+
+            self.assertTrue(manager.install_model(model_id))
+            self.assertEqual(manager.get_error_details(model_id), ("None", "None"))
 
     def test_cancelled_install_does_not_start_download(self):
         with tempfile.TemporaryDirectory() as weight_path:

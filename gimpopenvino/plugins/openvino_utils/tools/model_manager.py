@@ -4,10 +4,11 @@ import hashlib
 import sys
 import traceback
 import openvino as ov
+from contextlib import ExitStack
 from enum import Enum
 from huggingface_hub import HfApi, hf_hub_url
 from huggingface_hub.utils import build_hf_headers
-from filelock import FileLock
+from filelock import FileLock, Timeout as FileLockTimeout
 import concurrent.futures
 import platform
 import shutil
@@ -1037,7 +1038,18 @@ class ModelManager:
             cache = self._download_cache(model_id)
             cache.parent.mkdir(parents=True, exist_ok=True)
             # The GUI and CLI can be running in different processes.
-            with self.install_lock, FileLock(cache.parent / f"{model_id}.lock", timeout=0):
+            with self.install_lock, ExitStack() as install_locks:
+                try:
+                    install_locks.enter_context(FileLock(cache.parent / f"{model_id}.lock", timeout=0))
+                except FileLockTimeout:
+                    if self._is_install_cancelled(model_id):
+                        self._finish_install(model_id, ModelInstallState.CANCELLED, "Cancelled")
+                    else:
+                        status = "Already installing in another process"
+                        self._record_install_error(model_id, status, "Retry after the other installation finishes.")
+                        self._finish_install(model_id, ModelInstallState.FAILED, status)
+                    return False
+
                 if self._is_install_cancelled(model_id):
                     self._finish_install(model_id, ModelInstallState.CANCELLED, "Cancelled")
                     return False

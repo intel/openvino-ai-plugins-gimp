@@ -183,6 +183,39 @@ class GenAIModelsTests(unittest.TestCase):
         self.assertNotIn("negative_prompt", kwargs)
         self.text.assert_not_called()
 
+    def test_inpainting_pads_inputs_and_crops_output(self):
+        path = self.weights / "inpainting"
+        snapshot(path, "FluxFillPipeline", True)
+        model = next(registry.discover(self.weights))
+        engine = GenAIEngine(model, ["CPU"] * 3)
+        image = self.weights / "image.png"
+        mask = self.weights / "mask.png"
+
+        for size, padded_size in (((193, 95), (208, 96)), ((7, 5), (16, 16))):
+            with self.subTest(size=size):
+                width, height = size
+                padded_width, padded_height = padded_size
+                Image.new("RGB", size, (10, 20, 30)).save(image)
+                mask_image = Image.new("L", size)
+                mask_image.putpixel((width - 1, height - 1), 255)
+                mask_image.save(mask)
+                rendered = np.full((1, padded_height, padded_width, 3), 255, dtype=np.uint8)
+                rendered[0, :height, :width] = (1, 2, 3)
+                self.pipe.generate.return_value = SimpleNamespace(data=rendered)
+
+                result = engine("paint", image_path=image, mask_path=mask)
+
+                args, kwargs = self.pipe.generate.call_args
+                input_image, input_mask = (tensor.data[0] for tensor in args[1:])
+                self.assertEqual((kwargs["width"], kwargs["height"]), padded_size)
+                self.assertEqual(input_image.shape, (padded_height, padded_width, 3))
+                self.assertEqual(input_mask.shape, input_image.shape)
+                self.assertEqual(tuple(input_image[-1, -1]), (10, 20, 30))
+                self.assertEqual(tuple(input_mask[height - 1, width - 1]), (255, 255, 255))
+                self.assertEqual(np.count_nonzero(input_mask), 3)
+                self.assertEqual(result.size, size)
+                np.testing.assert_array_equal(np.asarray(result), rendered[0, :height, :width])
+
     def test_failed_conversion_keeps_previous_folder_and_can_retry(self):
         model = registry.catalog_model(self.weights, self.key)
         model.path.mkdir(parents=True)

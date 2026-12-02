@@ -249,7 +249,6 @@ def main() -> int:
         raise FileNotFoundError(f"The directory path {weight_path} does not exist.")
     
     available_devices = Core().get_available_devices()
-    execution_devices = ["GPU"]*5 if "GPU" in available_devices else ["CPU"]*5
     
     model_paths = {
         "sd_1.4": ["stable-diffusion-ov", "stable-diffusion-1.4"],
@@ -310,8 +309,8 @@ def main() -> int:
         # FastSD models are pulled at runtime in the engine; no local path.
         model_path = ""
 
-    # Devices: 5 entries for regular, 1 for FastSD
-    execution_devices: List[str] = (["GPU"] * 5) if not use_fastsd else ["CPU"]
+    default_device = "GPU" if "GPU" in available_devices else "CPU"
+    execution_devices: List[str] = ["CPU"] if use_fastsd else [default_device] * 5
 
     # Optional power-mode config (non-FastSD)
     if genai:

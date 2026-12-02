@@ -226,6 +226,22 @@ def current_server_model():
     except OSError:
         return None
 
+def wait_for_model_load(dialog, progress_bar):
+    # The server reports readiness, not a compilation percentage.
+    def pulse():
+        progress_bar.pulse()
+        return GLib.SOURCE_CONTINUE
+
+    progress_bar.show()
+    pulse()
+    timer = GLib.timeout_add(100, pulse)
+    try:
+        return dialog.run()
+    finally:
+        GLib.source_remove(timer)
+        progress_bar.set_fraction(0.0)
+        progress_bar.hide()
+
 def async_load_models(python_path, server_path, model_name, supported_devices, device_power_mode, show_console, dialog):
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -236,24 +252,29 @@ def async_load_models(python_path, server_path, model_name, supported_devices, d
     except:
         print("No Image Generation model server found to stop")
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind((HOST, 65433))
-        s.listen()
-        s.settimeout(1.0)
-        process = subprocess.Popen([python_path, server_path, model_name, str(supported_devices),
-                                    device_power_mode], close_fds=True)
-        while True:
-            try:
-                conn, addr = s.accept()
-            except socket.timeout:
-                if process.poll() is not None:
-                    GLib.idle_add(dialog.response, SDDialogResponse.LoadModelFailed)
-                    return
-                continue
-            with conn:
-                if conn.recv(1024) == b"Ready":
-                    break
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((HOST, 65433))
+            s.listen()
+            s.settimeout(1.0)
+            process = subprocess.Popen([python_path, server_path, model_name, str(supported_devices),
+                                        device_power_mode], close_fds=True)
+            while True:
+                try:
+                    conn, addr = s.accept()
+                except socket.timeout:
+                    if process.poll() is not None:
+                        GLib.idle_add(dialog.response, SDDialogResponse.LoadModelFailed)
+                        return
+                    continue
+                with conn:
+                    if conn.recv(1024) == b"Ready":
+                        break
+    except OSError as error:
+        print(f"Could not start the model server for {model_name}: {error}", file=sys.stderr)
+        GLib.idle_add(dialog.response, SDDialogResponse.LoadModelFailed)
+        return
 
     GLib.idle_add(dialog.response, SDDialogResponse.LoadModelComplete)
 
@@ -533,7 +554,6 @@ def run(procedure, run_mode, image, layer, config, data):
 
         progress_bar = Gtk.ProgressBar()
         vbox.add(progress_bar)
-        progress_bar.show()
 
         advanced_rows = ((num_images_label, num_images_spin), (steps_label, steps_spin),
                          (gscale_label, gscale_spin), (seed_label, seed),
@@ -646,7 +666,10 @@ def run(procedure, run_mode, image, layer, config, data):
         runner = None
 
         while True:
-            response = dialog.run()
+            if run_load_model_thread is None:
+                response = dialog.run()
+            else:
+                response = wait_for_model_load(dialog, progress_bar)
 
             if response == Gtk.ResponseType.OK:
                 busy = True
@@ -697,6 +720,8 @@ def run(procedure, run_mode, image, layer, config, data):
                                 
                 runner = SDRunner(procedure, image, layer, progress_bar, config_path_output)
 
+                progress_bar.set_fraction(0.0)
+                progress_bar.show()
                 sd_run_label.set_label("Running Image Generation...")
                 sd_run_label.show()
                 spinner.start()
