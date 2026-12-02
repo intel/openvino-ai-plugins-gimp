@@ -57,7 +57,7 @@ class ErrorWindow(Gtk.Dialog):
 
 class ModelManagementWindow(Gtk.Window):
     def __init__(self, config_path, python_path, models_updated_callback):
-        Gtk.Window.__init__(self, title="Stable Diffusion Model Management")
+        Gtk.Window.__init__(self, title="Image Generation Model Management")
         #self.set_default_size(1200, 800)
 
         #self.hide()

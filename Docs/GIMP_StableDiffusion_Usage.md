@@ -1,17 +1,17 @@
 
 
-# Using Stable Diffusion in GIMP
+# Using Image Generation in GIMP
 
 After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now start GIMP application from Start Menu on Windows, or from the Application Launcher in Ubuntu. 
 
 >Notes: This section runs `SD-1.5 Square (512x512)` as an example. 
 
-## Download & Install Stable Diffusion Models
-- Once GIMP application is started, Click "__Layer__" \> "__OpenVINO-AI-Plugins__" \> "__Stable diffusion__".
-- Once Stable Diffusion Plugin UI opens up, click on Model Button on the top left corner as show in the below picture:
+## Install Image Generation models
+- Open **Layer → OpenVINO-AI-Plugins → Image Generation**.
+- Click the **Model** button at the top left. Older screenshots may show the former plug-in name, **Stable Diffusion**.
 
     ![](figs/stable-diffusion_model1.png)
-- This now opens the Stable Diffusion Model Management window from where you can install the required models by clicking on "Install" button next to the model name. 
+- In **Image Generation Model Management**, click **Install** next to the model you want.
 
     ![](figs/stable-diffusion_model2.png)  
 
@@ -28,7 +28,7 @@ After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now star
     ![](figs/stable-diffusion_model4.png)
     
     >**Notes:**
-    > - The SD 1.5 Square installer provides multiple precision variants. Other entries install the precision shown in their name.
+    > - The SD 1.5 Square installer provides multiple precision variants. The ControlNet entries install FP16. Other entries install the precision shown in their name.
     > - By default, weights are stored under `~/openvino-ai-plugins-gimp/weights` on Linux or `%USERPROFILE%\openvino-ai-plugins-gimp\weights` on Windows.
 
 You can also run `python model_setup.py` from the repository root in the plug-in's Python environment. It uses the same catalog as the **Model** window. Enter the number next to the model name in *your* menu; enter `0` to exit.
@@ -42,7 +42,7 @@ You can also run `python model_setup.py` from the repository root in the plug-in
 
 For **Klein**, allow about **16 GB for the source download**, plus space for the FP16 export and compilation cache. The installer skips the duplicate root checkpoint but downloads the components needed for conversion. You do not need to run an export command yourself.
 
-After installation, open **Layer → OpenVINO-AI-Plugins → Stable Diffusion** without a layer mask. Select **FLUX.2 Klein 4B [FP16]**, click **Load Models**, enter a prompt, then click **Generate**. Its preset is 512×512. Both FLUX entries hide the negative prompt and initial-image controls. In contrast, SDXL Base accepts a negative prompt, and GenAI inpainting models appear when the layer has a mask. **Advanced Settings** lets you adjust steps and guidance within the selected model's range.
+After installation, open **Layer → OpenVINO-AI-Plugins → Image Generation** without a layer mask. Select **FLUX.2 Klein 4B [FP16]**, click **Load Models**, enter a prompt, then click **Generate**. Its preset is 512×512. Both FLUX entries hide the negative prompt and initial-image controls. In contrast, SDXL Base accepts a negative prompt, and GenAI inpainting models appear when the layer has a mask. **Advanced Settings** lets you adjust steps and guidance within the selected model's range.
 
 For other models, start with **Advanced Settings** off to use their presets: SD 1.5 LCM uses four steps and SDXL Turbo uses two. When you generate with advanced settings on, the dialog remembers your steps and guidance for that model without applying them to other models.
 
@@ -60,7 +60,7 @@ If you already installed a Qwen FP16 export, select the **[INT4]** entry to inst
 
 During INT4 conversion, Optimum writes a temporary floating-point export before compressing it. Allow room on the weights drive for that intermediate model as well as the downloaded checkpoint and final export. The installer uses the weights drive rather than the system temp directory for this step.
 
-Open **Stable Diffusion** on a layer without a mask, select the installed model, and click **Load Models**. Both Qwen models accept a negative prompt when guidance is above 1.0; leaving it blank does not disable guidance. Z-Image-Turbo is distilled for unguided generation and does not use a negative prompt.
+Open **Image Generation** on a layer without a mask, select the installed model, and click **Load Models**. Both Qwen models accept a negative prompt when guidance is above 1.0; leaving it blank does not disable guidance. Z-Image-Turbo is distilled for unguided generation and does not use a negative prompt.
 
 **Qwen-Image-2.1** uses the [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE). This entry supports text-to-image generation, not image editing. Use at least two inference steps; one step can produce a fully transparent image.
 
@@ -87,25 +87,25 @@ Contributors using Copilot can ask it to **use the `add-genai-model` skill** wit
 }
 ```
 
-Use a unique lowercase ID. By default it is also the install ID and the directory name under `weights/stable-diffusion-ov`. Use `install_id` and `path` to preserve an existing installation. `exclude` lists optional download globs; do not exclude the XML or BIN files of a pre-exported repo. Omit `repo` for local-only entries. `kind` can explicitly select `inpainting` or `text-to-image` when the export class name is ambiguous.
+Use a unique lowercase ID. By default it is also the install ID and the directory name under `weights/stable-diffusion-ov`. Use `install_id` and `path` to preserve an existing installation. `exclude` lists optional download globs; do not exclude the XML or BIN files of a pre-exported repo. Omit `repo` for local-only entries. `kind` can explicitly select `inpainting` or `text-to-image` when the export class name is ambiguous. `weight_format` sets the precision used when converting a Diffusers repo (default `fp16`; the Qwen entries use `int4`); it does not change a pre-exported repo.
 
-Both `model_setup.py` and the GIMP Model Manager use this catalog. They use exported IR directly or convert a Diffusers repo with Optimum, compile for the default device, and publish the finished model. Generation settings come from GenAI unless overridden in `defaults`. New entries use GPU if present, otherwise CPU; use `split_devices` (and, if needed, `exclude_npu`) only for models tested with mixed-device inference. Restart GIMP after installing a new plug-in version.
+Both `model_setup.py` and the GIMP Model Manager use this catalog. They use exported IR directly or convert a Diffusers repo with Optimum, compile for the default device, and publish the finished model. Generation settings come from GenAI unless overridden in `defaults`, which accepts `width`, `height`, `steps`, `min_steps`, `guidance`, `max_guidance`, `negative_prompt` (`false` hides the field) and `default_negative_prompt` (used when the field is blank and guidance is above 1.0). New entries use GPU if present, otherwise CPU; use `split_devices` (and, if needed, `exclude_npu`) only for models tested with mixed-device inference. Restart GIMP after installing a new plug-in version.
 
 To check an install without opening GIMP, follow the [standalone examples](../testcases/StableDiffusion/README.md#try-a-genai-model). `--list` reports installed models and the IDs assigned to discovered local exports.
 
-## Execute Stable-Diffusion – Stable Diffusion 1.5 INT8A16
+## Generate an image with Stable Diffusion 1.5 INT8A16
 
-Please follow below steps to execute Stable-Diffusion - Stable Diffusion 1.5 INT8A16. For other features, please refer to [OpenVINO™ Image Generator Plugin with Stable Diffusion](https://github.com/intel/openvino-ai-plugins-gimp/tree/main?tab=readme-ov-file#openvino-image-generator-plugin-with-stable-diffusion) section.
+Follow these steps to run the Stable Diffusion 1.5 INT8A16 model. For other workflows, see the [Image Generation plug-in overview](../README.md#openvino-image-generation-plugin).
 
 - Following previous section to launch GIMP
 
     ![](figs/gimp_launch.png)
 
-- Click "__Layer__" \> "__OpenVINO-AI-Plugins__" \> "__Stable diffusion__".
+- Open **Layer → OpenVINO-AI-Plugins → Image Generation**.
 
     ![](figs/gimp_execute_SD.png)
 
-- Change the selected fields to set "Stable Diffusion" configuration and choose the desired "Power Mode" you want, then click "Load Models" to the load models into the target devices based on your power mode selection. 
+- Select the model and desired **Power Mode**, then click **Load Models**.
 
     ![](figs/gimp_load_model.png)
 
@@ -117,7 +117,7 @@ Please follow below steps to execute Stable-Diffusion - Stable Diffusion 1.5 INT
 
     >**Notes:**
     > - Only Intel® devices are supported (CPU, NPU, integraged GPU, Intel® discrete GPUs)
-    > - Power Mode is now enabled- Users can select between the following options depending on their use case:
+    > - Power Mode appears under **Advanced Settings** when the model and available devices offer more than one profile (for SD 1.5 Square, when an NPU is available). Users can select between the following options depending on their use case:
     >   - Best Performance
     >   - Best Power Efficiency
     >   - Balanced

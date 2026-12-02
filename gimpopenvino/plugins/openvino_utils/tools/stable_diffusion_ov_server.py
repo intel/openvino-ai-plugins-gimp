@@ -142,7 +142,7 @@ def run(model_name, available_devices, power_mode):
         
         except (KeyError, FileNotFoundError, json.JSONDecodeError) as e:
             log.error(f"Error loading configuration: {e}. Only CPU will be used.")
-        log.info('Initializing StableDiffusion engine...')
+        log.info('Initializing Image Generation engine...')
         engine = initialize_engine(model_name, model_path, device_list)
     else:
         model_path = ""
@@ -165,7 +165,7 @@ def run(model_name, available_devices, power_mode):
                    print("Waiting 5 seconds until next retry")
                    time.sleep(5)
                 else:
-                   print("Error in stable diffusion server binding. Out of retries.")
+                   print("Image Generation server could not bind. Out of retries.")
 
                    # Trigger exit of this server
                    s.close()  # Explicitly close the socket
@@ -285,7 +285,7 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
                 )
             end_time = time.time()
             elapsed_time = end_time - start_time    
-            print(f"Image generated from Stable-Diffusion in {elapsed_time:.2f} seconds.")
+            print(f"Image generated in {elapsed_time:.2f} seconds.")
             image = "sd_cache.png"
 
             output.save(os.path.join(weight_path, "..", image))
@@ -424,7 +424,7 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
             
 
             end_time = time.time()
-            print("Image generated from Stable-Diffusion in ", end_time - start_time, " seconds.")
+            print(f"Image generated in {end_time - start_time:.2f} seconds.")
             image = "sd_cache.png"
 
             if isinstance(output, Image.Image):

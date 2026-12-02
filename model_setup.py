@@ -36,7 +36,7 @@ def main():
                 install_details = installable_model_details[i]
                 user_choice_to_model_id[str(i + 1)] = install_details
 
-            print("=========Choose Stable Diffusion models to download=========")
+            print("=========Choose Image Generation models to download=========")
             for user_choice_val, install_details in user_choice_to_model_id.items():
                 install_detail_full_name = install_details["name"]
                 install_status = install_details["install_status"]
@@ -46,7 +46,7 @@ def main():
                     install_status = ""
                 print(f"{user_choice_val}  - {install_detail_full_name} {install_status}")
 
-            print("0  - Exit Stable Diffusion Model setup")
+            print("0  - Exit Image Generation model setup")
             choice = input("Enter the number for the model you want to download.\nSpecify multiple options using spaces: ")
 
             choices = choice.split(" ")

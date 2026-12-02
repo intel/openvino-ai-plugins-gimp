@@ -1,6 +1,6 @@
 ---
 name: add-genai-model
-description: Add or evaluate a Hugging Face model or local OpenVINO export for the GIMP Stable Diffusion plug-in. Use when choosing between a pre-exported GenAI pipeline and a Diffusers download-and-convert flow, setting catalog defaults, or verifying text-to-image or inpainting support. Excludes FastSD.
+description: Add or evaluate a Hugging Face model or local OpenVINO export for the GIMP Image Generation plug-in. Use when choosing between a pre-exported GenAI pipeline and a Diffusers download-and-convert flow, setting catalog defaults, or verifying text-to-image or inpainting support. Excludes FastSD.
 ---
 
 # Add a GenAI image model
@@ -23,9 +23,9 @@ The [installer](../../../gimpopenvino/plugins/openvino_utils/tools/model_manager
 ## 2. Make the smallest catalog change
 
 - Check for an existing ID, repo, install ID or path first. Add one unique lowercase key with `name` and `repo`. Leave existing IDs and paths intact; use `path` or `install_id` only when necessary.
-- Use `defaults` only for justified overrides: `steps`, `guidance`, `max_guidance`, `negative_prompt`, `width`, `height`. Match the specific variant (base vs. distilled); do not infer settings from a similar name. Set `kind` only if `text-to-image` vs. `inpainting` would otherwise be ambiguous. Do not label image editing as inpainting.
+- Use `defaults` only for justified overrides: `steps`, `min_steps`, `guidance`, `max_guidance`, `negative_prompt`, `default_negative_prompt`, `width`, `height`. Match the specific variant (base vs. distilled); do not infer settings from a similar name. Set `kind` only if `text-to-image` vs. `inpainting` would otherwise be ambiguous. Do not label image editing as inpainting.
 - For example, for the original FLUX.2 Klein 4B Diffusers repo, exclude the duplicate root file `flux-2-klein-4b.safetensors`, **not** `*.safetensors`: that wildcard also removes the required component weights. Do not exclude `*.bin` from an IR repo.
-- Use the default GPU/CPU profile unless mixed-device inference was tested. Keep FastSD and legacy engines untouched. Update the Stable Diffusion model list in the [README](../../../README.md) when adding a user-facing installer entry.
+- Use the default GPU/CPU profile unless mixed-device inference was tested. Keep FastSD and legacy engines untouched. Update the Image Generation model list in the [README](../../../README.md) when adding a user-facing installer entry.
 
 ## 3. Verify and report what actually ran
 

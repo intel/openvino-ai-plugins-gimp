@@ -217,7 +217,7 @@ class SDRunner:
             result_layer = result.get_layers()[0]
 
             copy = Gimp.Layer.new_from_drawable(result_layer, image_new)
-            set_name = "Stable Diffusion -" + str(self.sd_data.get("seed"))
+            set_name = "Image Generation - " + str(self.sd_data.get("seed"))
             copy.set_name(set_name)
             copy.set_mode(Gimp.LayerMode.NORMAL_LEGACY)  # DIFFERENCE_LEGACY
             image_new.insert_layer(copy, None, -1)
@@ -383,9 +383,9 @@ class FastSDPlugin(Gimp.PlugIn):
             s.connect((HOST, PORT))
             s.sendall(b"kill")
 
-            print("stable-diffusion model server killed")
+            print("Image Generation model server stopped")
         except:
-            print("No stable-diffusion model server found to kill")
+            print("No Image Generation model server found to stop")
 
         if sys.platform == "win32":
             creationflags = subprocess.CREATE_NO_WINDOW

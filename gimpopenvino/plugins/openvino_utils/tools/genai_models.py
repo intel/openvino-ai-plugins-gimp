@@ -1,4 +1,4 @@
-"""Registry for the Stable Diffusion plug-in's OpenVINO GenAI image pipelines."""
+"""Registry for the Image Generation plug-in's OpenVINO GenAI image pipelines."""
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib

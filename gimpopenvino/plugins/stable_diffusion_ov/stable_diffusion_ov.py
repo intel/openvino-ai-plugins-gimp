@@ -4,7 +4,7 @@
 
 # coding: utf-8
 """
-Perform Stable-diffusion on the current layer.
+Generate an image using a prompt and, for supported models, the current layer.
 """
 
 import gi
@@ -186,7 +186,7 @@ class SDRunner:
             result_layer = result.get_layers()[0]
             
             copy = Gimp.Layer.new_from_drawable(result_layer, image_new)
-            set_name = "Stable Diffusion -" + str(self.sd_data.get("seed"))
+            set_name = _("Image Generation") + " - " + str(self.sd_data.get("seed"))
             copy.set_name(set_name)
             copy.set_mode(Gimp.LayerMode.NORMAL_LEGACY)  # DIFFERENCE_LEGACY
             image_new.insert_layer(copy, None, -1)
@@ -232,9 +232,9 @@ def async_load_models(python_path, server_path, model_name, supported_devices, d
         s.connect((HOST, PORT))
         s.sendall(b"kill")
 
-        print("stable-diffusion model server killed")
+        print("Image Generation model server stopped")
     except:
-        print("No stable-diffusion model server found to kill")
+        print("No Image Generation model server found to stop")
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -258,13 +258,13 @@ def async_load_models(python_path, server_path, model_name, supported_devices, d
     GLib.idle_add(dialog.response, SDDialogResponse.LoadModelComplete)
 
 def async_sd_run_func(runner, dialog,num_images):
-    print("Running SD async")
+    print("Running Image Generation")
     for i in range(num_images):
         if i != 0:
             runner.seed = None
         runner.run(dialog)
         i += 1
-    print("async SD done")
+    print("Image Generation complete")
     dialog.response(SDDialogResponse.RunInferenceComplete)
 
 #
@@ -340,9 +340,9 @@ def run(procedure, run_mode, image, layer, config, data):
         use_header_bar = Gtk.Settings.get_default().get_property(
             "gtk-dialogs-use-header"
         )
-        title_bar_label =  "Stable Diffusion : " +  plugin_version 
+        title_bar_label = _("Image Generation") + " : " + plugin_version
 
-        dialog = GimpUi.Dialog(use_header_bar=use_header_bar, title=_(title_bar_label))
+        dialog = GimpUi.Dialog(use_header_bar=use_header_bar, title=title_bar_label)
         dialog.add_button("_Help", Gtk.ResponseType.HELP)
         dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
         load_model_button = dialog.add_button("_Load Models", Gtk.ResponseType.APPLY)
@@ -806,13 +806,13 @@ class StableDiffusion(Gimp.PlugIn):
             )
             procedure.set_image_types("*")
             procedure.set_documentation(
-                N_("stable-diffusion on the current layer."),
+                N_("Generate an image from a prompt."),
                 globals()[
                     "__doc__"
                 ],  # This includes the docstring, on the top of the file
                 name,
             )
-            procedure.set_menu_label(N_("Stable Diffusion"))
+            procedure.set_menu_label(N_("Image Generation"))
             procedure.set_attribution("Arisha Kumar", "OpenVINO-AI-Plugins", "2023")
             procedure.add_menu_path("<Image>/Layer/OpenVINO-AI-Plugins/")
 

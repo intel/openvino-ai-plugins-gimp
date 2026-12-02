@@ -5,7 +5,7 @@
 ## Current list of plugins:
 1. Super-Resolution 
 2. Semantic-Segmentation 
-3. Stable-Diffusion  
+3. Image Generation
     * SD 1.5
     * SD 1.5 LCM
     * SD 1.5 Inpainting 
@@ -53,19 +53,19 @@ For detailed steps and tips please refer [User guide for Windows](./Docs/user_gu
 The plugins require GIMP 3.0 or newer. This plugin is tested on Ubuntu 24.04. Use GIMP from your distribution's packages if it provides 3.0 or newer, otherwise build it from source. Flatpak is not supported.<br>
 For detailed steps and tips please refer to [Linux Installation Guide](./Docs/linux_install_guide.md).
 
-# OpenVINO™ Image Generator Plugin with Stable Diffusion
-Open **Model** to install a model before generating. The [Stable Diffusion guide](./Docs/GIMP_StableDiffusion_Usage.md) covers the shared GUI/CLI catalog, local OpenVINO exports, and installation errors. FastSD uses a separate model manager.
+# OpenVINO™ Image Generation Plugin
+Open **Model** to install a model before generating. The [Image Generation guide](./Docs/GIMP_StableDiffusion_Usage.md) covers the shared GUI/CLI catalog, local OpenVINO exports, and installation errors. FastSD uses a separate model manager.
 
 #### A. Prompt to Image
 1. You can start with a blank canvas or create/choose a layer
-2. Select Stable Diffusion from the drop down list in layers -> OpenVINO-AI-Plugins
+2. Select **Layer → OpenVINO-AI-Plugins → Image Generation**.
 3. Choose an installed model. Under **Advanced Settings**, **Power Mode** appears only if the model and available devices offer more than one profile.
 4. Click **Load Models** and wait for it to finish. Load again if you change the model or power mode; otherwise, use **Generate** for subsequent prompts.
 5. Enter prompt and other parameters
 6. Click on “Generate”. Wait for the total inference steps to get completed.
 
 #### B. Image to Image
-These steps apply to models that show **Use Initial Image**. The GenAI FLUX entries generate from a text prompt; they do not expose reference-image editing.
+These steps apply to models that show **Use Initial Image**, such as the SD 1.5 Square models. Models that run through OpenVINO GenAI (SD 1.5 LCM, SDXL, SD 3, FLUX, Qwen-Image, Z-Image-Turbo and local exports) generate from the text prompt only.
 1. Create or choose a layer or open an image
 2. Follow steps 2,3,4,5 from section A.
 3. Select "Use Initial Image"
@@ -81,38 +81,38 @@ These steps apply to models that show **Use Initial Image**. The GenAI FLUX entr
 
 #### D. Stable-Diffusion-1.5 Controlnet-Openpose - Make sure to download and convert the model during install process.
 1. Open an image with some pose that you want to see in new image.
-2. Select Stable Diffusion from the drop down list in layers -> OpenVINO-AI-Plugins
-3. Choose the controlnet_openpose model and device from the drop down list.
-4. Make sure to select -- "Use Initial Image" option from the GUI. If not selected then it will fail.
+2. Select **Layer → OpenVINO-AI-Plugins → Image Generation**.
+3. Choose the Stable Diffusion 1.5 [Controlnet OpenPose] [FP16] model from the drop down list.
+4. "Use Initial Image" is selected automatically for ControlNet models and cannot be cleared. The image open in the canvas is used unless you browse to a different file.
 5. Follow steps 4,5 from section A.
 6. Click on “Generate”. Wait for the total inference steps to get completed.
 
 #### E. Stable-Diffusion-1.5 Controlnet-CannyEdge - Make sure to download and convert the model during install process.
 1. Open an image that you want to use for generating the new image.
-2. Select Stable Diffusion from the drop down list in layers -> OpenVINO-AI-Plugins
-3. Choose the controlnet_canny model and device from the drop down list.
-4. Make sure to select -- "Use Initial Image" option from the GUI. If not selected then it will fail.
+2. Select **Layer → OpenVINO-AI-Plugins → Image Generation**.
+3. Choose the Stable Diffusion 1.5 [Controlnet Canny] [FP16] model from the drop down list.
+4. "Use Initial Image" is selected automatically for ControlNet models and cannot be cleared. The image open in the canvas is used unless you browse to a different file.
 5. Follow steps 4,5 from section A.
 6. Click on “Generate”. Wait for the total inference steps to get completed.
 
 
 #### F. Stable-Diffusion-1.5 Controlnet-Scribble - Make sure to download and convert the model during install process.
 1. Open an image that you want to use for generating the new image.
-2. Select Stable Diffusion from the drop down list in layers -> OpenVINO-AI-Plugins
-3. Choose the controlnet_scribble model and device from the drop down list.
-4. Make sure to select -- "Use Initial Image" option from the GUI. If not selected then it will fail.
+2. Select **Layer → OpenVINO-AI-Plugins → Image Generation**.
+3. Choose the Stable Diffusion 1.5 [Controlnet Scribble] [FP16] model from the drop down list.
+4. "Use Initial Image" is selected automatically for ControlNet models and cannot be cleared. The image open in the canvas is used unless you browse to a different file.
 5. Follow steps 4,5 from section A.
 6. Click on “Generate”. Wait for the total inference steps to get completed.
 
 #### G. Stable-Diffusion-3.0 Medium & Stable-Diffusion-3.5 Medium Turbo
-Please see [Stable Diffusion 3 User Guilde](./Docs/stable-diffusion-v3.md) for details
+Please see [Stable Diffusion 3 User Guide](./Docs/stable-diffusion-v3.md) for details
 _With Advanced Setting and Power Mode_
-For SD3.5 Medium Turbo - Select Guidance Scale between 0.0 - 1.0, as anything greater than 1.0 will result in a failure. Also, with the Turbo version one can generate valid images in as few as 4 iterations.<br>
+For SD3.5 Medium Turbo - The dialog limits Guidance Scale to 0.0 - 1.0. Also, with the Turbo version one can generate valid images in as few as 4 iterations.<br>
 ⚠️ **Disclaimer**  
 The very first time you do "Load Models", it may take a few minutes. Subsequent runs will be much faster once the model is cached.
 
 #### H. SDXL 
-For SDXL Turbo - Please make sure to Select Guidance Scale between 0.0 - 1.0. Also, for number of inference steps use between 2-5 for best result.<br>
+For SDXL Turbo - The dialog limits Guidance Scale to 0.0 - 1.0. Also, for number of inference steps use between 2-5 for best result.<br>
 ⚠️ **Disclaimer**  
 The very first time you do "Load Models", it may take a few minutes. Subsequent runs will be much faster once the model is cached.
 

@@ -35,7 +35,7 @@ pip install -r requirements.txt
 
 Note: For Stable Diffusion 3, you may need to log into Hugging Face using a token that has access to SD3 gated repo:
 ```
-huggingface-cli login --token <your_hf_token>
+hf auth login --token <your_hf_token>
 ```
 
 ### Stable Diffusion 3 Medium Diffusers (FP16):
@@ -53,15 +53,15 @@ optimum-cli export openvino --model tensorart/stable-diffusion-3.5-medium-turbo 
 
 ### Model Installation
 
-Reopen the Stable Diffusion dialog after the export completes. The plugin recognizes these directories by their GenAI export; you do not need to create `install_info.json`. See [Adding a GenAI image model](./GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model) for using other export directories.
+Reopen the Image Generation dialog after the export completes. The plugin recognizes these directories by their GenAI export; you do not need to create `install_info.json`. See [Adding a GenAI image model](./GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model) for using other export directories.
 
 Verify that the copied files and directory structure looks as follows:
 
 ![](figs/sd3_med_directory.png) 
 
 ### Running with GIMP
-After completing model installation steps, SD3.5 Medium - Diffuser & Turbo will now be available in the Stable Diffusion UI. 
-Note that for SD3.5 Medium Turbo - Select Guidance Scale between 0.0 - 1.0, as anything greater than 1.0 will result in a failure. Also, with the Turbo version one can generate valid images in as few as 4 iterations. 
+After installation, **Stable Diffusion 3.0 Medium Diffusers [Square]** and **Stable Diffusion 3.5 Medium Turbo [Square]** are available in the Image Generation dialog.
+Note that for SD3.5 Medium Turbo the dialog limits Guidance Scale to 0.0 - 1.0. Also, with the Turbo version one can generate valid images in as few as 4 iterations. 
 See the screenshot below:
 ![](figs/sd3_med_turbo_gimp.png)
 
