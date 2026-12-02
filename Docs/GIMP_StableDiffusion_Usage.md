@@ -2,7 +2,7 @@
 
 # Using Stable Diffusion in GIMP
 
-After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now start GIMP application from Start Menu on Windows, or from the Application Launcher in Ubuntu. 
+After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now start GIMP application from Start Menu on Windows, or from the Application Launcher on Linux. If you built GIMP from source on Linux, start it with the launcher script instead (see [Start GIMP](linux_install_guide.md#start-gimp)). 
 
 >Notes: This section runs `SD-1.5 Square (512x512)` as an example. 
 
@@ -28,8 +28,9 @@ After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now star
     ![](figs/stable-diffusion_model4.png)
     
     >**Notes:**
-    > - The downloaded models include INT8, INT8A16, and FP16 precision
-    > - Weights is saved at `C:\Users\<user_name>\openvino-ai-plugins-gimp\weights`.
+    > - The downloaded models include INT8, INT8A16, and FP16 precision. On systems with an NPU 5000 series or newer (e.g. Intel® Core™ Ultra Series 3, Panther Lake), an FP8 model is also available.
+    > - Weights are saved at `C:\Users\<user_name>\openvino-ai-plugins-gimp\weights` on Windows and `~/openvino-ai-plugins-gimp/weights` on Linux, or in the `weights` folder under `GIMP_OPENVINO_MODELS_PATH` if you set that environment variable.
+    > - After an NPU driver update, the "Installed" button of models that are compiled for the NPU changes to "Update". Click it to recompile the model for the new driver.
 
 
 
@@ -56,8 +57,8 @@ Please follow below steps to execute Stable-Diffusion - Stable Diffusion 1.5 INT
     ![](figs/gimp_sd_ui.png)
 
     >**Notes:**
-    > - Only Intel® devices are supported (CPU, NPU, integraged GPU, Intel® discrete GPUs)
-    > - Power Mode is now enabled- Users can select between the following options depending on their use case:
+    > - Only Intel® devices are supported (CPU, NPU, integrated GPU, Intel® discrete GPUs)
+    > - Power Mode is available only for models that support it, and on systems with an Intel® NPU. Users can select between the following options depending on their use case:
     >   - Best Performance
     >   - Best Power Efficiency
     >   - Balanced

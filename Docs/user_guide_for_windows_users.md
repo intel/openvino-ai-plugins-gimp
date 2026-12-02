@@ -8,20 +8,25 @@
 >This set of plugins only supports Intel® devices. Non-Intel GPUs and NPUs are not supported. 
 >NPU is supported on all Intel® Core™ Ultra series processors. 
 
-### Pre-requisite for execution on Intel® NPU
+### Prerequisites
+
+The plugins run inside GIMP (the host application) on the CPU. Model inference is executed by OpenVINO™ and can use the Intel® CPU, Intel® integrated/discrete GPU, or the NPU on Intel® Core™ Ultra processors when the corresponding drivers are installed.
 
 - Hardware:
-  - Intel® Core™ Ultra platform
+  - Intel® CPU. For NPU execution, an Intel® Core™ Ultra platform
   - 16GB system memory as minimum requirement
   - internet connection is required for installation
 - Driver:
-  - Intel® NPU driver: Use the most recent driver you have available. 
+  - Intel® GPU driver (for GPU execution): Use the most recent driver you have available, e.g. from [Intel® Driver & Support Assistant](https://www.intel.com/content/www/us/en/support/detect.html).
+  - Intel® NPU driver (for NPU execution): Use the most recent driver you have available. 
 - Software and Package:
   - git
   - python 3.10-3.14
   - VC runtime
-  - [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.2.8-setup.exe)
+  - GIMP 3.0 or newer, e.g. [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.2.8-setup.exe)
   - [GIMP AI plugins with OpenVINO™ Backend](https://github.com/intel/openvino-ai-plugins-gimp) from Github.
+
+Install the GPU and NPU drivers **before** installing the plugins: the install script records which devices are available. If you install or update a driver later, re-run the install script (see [Updating](#updating)).
 
 
 ### Install Python
@@ -73,7 +78,7 @@ Please download the latest Visual C++ Redistributable package from MSFT [site](h
 
 ### Install GIMP 3.2.8
 
-Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.2.8-setup.exe) and follow below steps to install GIMP.
+Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.2.8-setup.exe) and follow below steps to install GIMP. The GIMP version from the Microsoft Store also works.
 
 - Click "Install for all users (recommended)"
 
@@ -108,8 +113,54 @@ Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.
     openvino-ai-plugins-gimp\install.bat
     ```
 
-    This step will take time for downloading necessary packages.
+    This step will take time for downloading necessary packages. It creates the Python virtual environment `gimpenv3` in `C:\Users\Public\GIMP` (next to the cloned repo), installs the required packages and copies the plugins into GIMP's plugin folder. From PowerShell, run `openvino-ai-plugins-gimp\install.ps1` instead; it takes the same options.
 
-    The script detects the installed GIMP version and copies the plugins into that version's plugin folder, e.g. `%APPDATA%\GIMP\3.2\plug-ins` for GIMP 3.2. Add `-i` to also download Stable Diffusion models, or `--gimp-version X.Y` (e.g. `--gimp-version 3.0`) to install for a specific GIMP version. If you later upgrade GIMP to a new minor version (e.g. 3.0 to 3.2), run `install.bat` again.
+    The script detects the installed GIMP version (including the Microsoft Store version) and copies the plugins into that version's plugin folder, e.g. `%APPDATA%\GIMP\3.2\plug-ins` for GIMP 3.2. If it can't find GIMP, it assumes 3.2. Options:
+    - `-i` (or `--install_models`): also start the interactive model downloader so you can pick the Stable Diffusion models to install.
+    - `--gimp-version X.Y` (e.g. `--gimp-version 3.0`): install for a specific GIMP version. Run the script once per version to install for several versions side by side.
+
+    The Semantic Segmentation and Super Resolution models are included with the plugins. FastSD downloads its models the first time you use them.
+
+    > __Important__:
+    > The plugins record the location of `gimpenv3`. Don't move or rename `gimpenv3` or the repo after installing. If you do, run `install.bat` again from the folder that contains the repo.
 
 - After creating python environment, gimpenv3, and downloaded necessary packages, you can now launch GIMP application. See the [Usage Guide](GIMP_StableDiffusion_Usage.md) for running Stable Diffusion example.
+
+### Verify Installation
+Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Semantic Segmentation, Super Resolution, Stable Diffusion and FastSD.
+
+If the menu is missing:
+* Check that the plugins are in `%APPDATA%\GIMP\<version>\plug-ins` for your GIMP version, e.g. `%APPDATA%\GIMP\3.2\plug-ins` (folders `semseg_ov`, `superresolution_ov`, `stable_diffusion_ov`, `fastsd_ov` and `openvino_utils`). **Help → About GIMP** shows your GIMP version.
+* If the install script installed for the wrong version, run it again with `--gimp-version X.Y`.
+
+To check which devices OpenVINO can use:
+```sh
+C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe -c "import openvino as ov; print(ov.Core().available_devices)"
+```
+This should print e.g. `['CPU', 'GPU', 'NPU']`. If GPU or NPU is missing, install or update the driver (see [Prerequisites](#prerequisites)) and run `install.bat` again.
+
+### Downloading more models later
+You can install Stable Diffusion models at any time from the "Model" button in the Stable Diffusion plugin (see the [Usage Guide](GIMP_StableDiffusion_Usage.md)), or with the console model downloader:
+```sh
+C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe C:\Users\Public\GIMP\openvino-ai-plugins-gimp\model_setup.py
+```
+Models are stored in `%USERPROFILE%\openvino-ai-plugins-gimp`. This is a separate folder from the cloned repo; it holds only the models (in `weights`) and temporary download files (in `mms_tmp`), and is kept when you update or reinstall the plugins. To store models somewhere else, set the `GIMP_OPENVINO_MODELS_PATH` environment variable before installing and keep it set when starting GIMP.
+
+### Updating
+```sh
+cd C:\Users\Public\GIMP\openvino-ai-plugins-gimp
+git pull
+cd C:\Users\Public\GIMP
+openvino-ai-plugins-gimp\install.bat
+```
+Models you already downloaded are kept. Also run `install.bat` again after upgrading GIMP to a new minor version (e.g. 3.0 to 3.2), so the plugins are copied to the new version's plugin folder.
+
+### Uninstalling
+Run these in a command prompt, with `GIMP_VER` set to the GIMP version the plugins were installed for:
+```sh
+set GIMP_VER=3.2
+for %d in (openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov) do rmdir /s /q "%APPDATA%\GIMP\%GIMP_VER%\plug-ins\%d"
+rmdir /s /q C:\Users\Public\GIMP\gimpenv3
+rmdir /s /q "%USERPROFILE%\openvino-ai-plugins-gimp"
+```
+The last command deletes the downloaded models, not the cloned repo. If you set `GIMP_OPENVINO_MODELS_PATH`, delete that folder instead. To remove the repo too, also run `rmdir /s /q C:\Users\Public\GIMP\openvino-ai-plugins-gimp`.
