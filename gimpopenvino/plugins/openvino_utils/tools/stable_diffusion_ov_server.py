@@ -102,6 +102,9 @@ def run(model_name, available_devices, power_mode):
             "controlnet_scribble_int8": ["stable-diffusion-ov", "controlnet-scribble-int8"],
         }
 
+        if model_name not in model_paths:
+            raise SystemExit(f"Unknown image generation model ID: {model_name!r}")
+
         if "GPU" in available_devices:
             default_config = {
             "power modes supported" : "no",
