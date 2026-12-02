@@ -89,6 +89,8 @@ setup(
         "scipy",
         "gdown",
         "requests",
+        "httpx",
+        "filelock",
         "opencv-python>=4.8.1.78",
         "scikit-image",
         "timm==0.4.5",

@@ -1,14 +1,18 @@
 import os
 import json
+import hashlib
 import sys
 import traceback
 import openvino as ov
 from enum import Enum
-from huggingface_hub import snapshot_download, HfApi, HfFileSystem, hf_hub_url
+from huggingface_hub import HfApi, hf_hub_url
+from huggingface_hub.utils import build_hf_headers
+from filelock import FileLock
 import concurrent.futures
 import platform
 import shutil
 import io
+from httpx import RequestError
 import requests
 import fnmatch
 import logging
@@ -229,14 +233,6 @@ g_installable_base_model_map = {
 '''
 
 
-access_token = None
-
-def does_filename_match_patterns(filename, patterns):
-    for pattern in patterns:
-        if fnmatch.fnmatch(filename, pattern):
-            return True
-    return False
-
 def is_subdirectory(child_path, parent_path):
     # Convert to absolute paths
     child_path = Path(child_path).resolve()
@@ -273,31 +269,56 @@ def compile_and_export_model(core, model_path, output_path, device='NPU', config
         tb_str = traceback.format_exc()
         raise RuntimeError(f"Model compilation or export failed for {model_path} on device {device}.\nDetails: {tb_str}")
 
-def download_file_with_progress(url, local_filename, callback, total_bytes_downloaded, total_file_list_size, total_file_size):
-    response = requests.get(url, stream=True)
-    response.raise_for_status()
-    total_size = int(total_file_size)
-    downloaded_size = 0
-    percent_complete = 0
-    percent_complete_last = -1.0;
-    with open(local_filename, 'wb') as file:
-        for data in response.iter_content(chunk_size=4096):
-            file.write(data)
-            downloaded_size += len(data)
-            total_bytes_downloaded += len(data)
-            if total_size != 0:
-                percent_complete = (downloaded_size / total_size) * 100
+def download_file_with_progress(url, destination, partial, size, report):
+    """Return False on cancellation. Only complete files enter the source tree."""
+    if destination.is_file() and destination.stat().st_size == size:
+        return not report(size)
+    offset = partial.stat().st_size if partial.exists() else 0
+    if offset > size:
+        partial.unlink()
+        offset = 0
+    if report(offset):
+        return False
 
-            if percent_complete - percent_complete_last > 1:
-               percent_complete_last = percent_complete
-               #print(percent_complete,  "%")
-               if callback:
-                  # if the callback returns True, the user cancelled. So just return right now.
-                  if callback(total_bytes_downloaded, total_file_list_size):
-                      return downloaded_size
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    if offset < size:
+        headers = build_hf_headers(headers={"Accept-Encoding": "identity"})
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        response = requests.get(url, headers=headers, stream=True, timeout=(10, 60))
+        if offset and response.status_code == 416:
+            response.close()
+            del headers["Range"]
+            response = requests.get(url, headers=headers, stream=True, timeout=(10, 60))
+            offset = 0
+        with response:
+            response.raise_for_status()
+            if response.status_code == 206:
+                if response.headers.get("Content-Range") != f"bytes {offset}-{size - 1}/{size}":
+                    raise OSError(f"Unexpected Content-Range for {destination.name}")
+            elif response.status_code == 200:
+                # The server may ignore Range. Never append a full response.
+                offset = 0
+            else:
+                raise OSError(f"Unexpected HTTP {response.status_code} for {destination.name}")
+            with partial.open("ab" if offset else "wb") as file:
+                start = offset
+                for data in response.iter_content(chunk_size=1024 * 1024):
+                    if offset + len(data) > size:
+                        file.truncate(start)
+                        raise OSError(f"Download exceeds expected size for {destination.name}")
+                    file.write(data)
+                    offset += len(data)
+                    if report(offset):
+                        return False
+        if offset != size:
+            raise OSError(f"Incomplete download of {destination.name}: {offset} of {size} bytes")
+    elif not size:
+        partial.touch()
 
-    time.sleep(0.5) # give large files a chance to sync in their target directory. 
-    return downloaded_size
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial.replace(destination)
+    return True
 
 def get_npu_driver_version(core):
     try:
@@ -339,7 +360,6 @@ class ModelManager:
         self.show_hf_download_tqdm = False
 
         self.hf_api = HfApi()
-        self.hf_fs = HfFileSystem()
 
         # This is a map from model_install_id -> install progress details.
         # If a particular model_install_id is not present in the map, then it's not currently getting installed.
@@ -702,130 +722,76 @@ class ModelManager:
 
         return installed_models, installable_model_details
 
-    def _generate_file_list_from_hf_repo_path(self, repo_id_path, file_list):
-        repo_list = self.hf_fs.ls(repo_id_path, detail=True)
-        #print("repo_list  = ", repo_list)
-        for item in repo_list:
-            item_name: str = item.get("name")
-            item_type: str = item.get("type")
-            if item_type == "directory":
-                self._generate_file_list_from_hf_repo_path(item_name, file_list)
-            else:
-                if( item_type == "file" ):
-                    file_list.append(item)
+    def _download_cache(self, model_id):
+        details = self.installable_model_map[model_id]
+        parent = Path(self._weight_path).resolve()
+        if "genai_id" in details:
+            # Keep pre-exported downloads on the target filesystem for atomic publication.
+            parent = genai_models.catalog_model(parent, details["genai_id"]).path.parent
+        cache = parent / ".model-downloads" / model_id
+        if (Path(model_id).name != model_id or model_id in ("", ".", "..")
+                or cache.resolve() != parent.resolve() / ".model-downloads" / model_id
+                or not is_subdirectory(cache, self._weight_path)):
+            raise ValueError(f"Invalid download cache path: {cache}")
+        return cache
 
+    def _download_manifest(self, cache, repo_id, excludes):
+        manifest = cache / "manifest.json"
+        if manifest.is_file():
+            return json.loads(manifest.read_text(encoding="utf-8"))
+        info = self.hf_api.repo_info(repo_id, files_metadata=True)
+        files = {f.rfilename: f.size for f in info.siblings
+                 if not any(fnmatch.fnmatch(f.rfilename, pattern) for pattern in excludes)}
+        if not info.sha or not files or any(size is None or size < 0 for size in files.values()):
+            raise ValueError(f"Incomplete file metadata for {repo_id}")
+        snapshot = {"revision": info.sha, "files": files}
+        cache.mkdir(parents=True, exist_ok=True)
+        temporary = cache / "manifest.tmp"
+        temporary.write_text(json.dumps(snapshot), encoding="utf-8")
+        temporary.replace(manifest)
+        return snapshot
 
-    # Download a given HF repo to the given download_folder.
-    # This function returns true if the download was cancelled, otherwise it returns False upon success.
-    # All errors are raised as exceptions, so it's recommended to wrap this in a try/except clause.
-    def _download_hf_repo(self, repo_id, model_id, download_folder, exclude_filters = None):
-        retries_left = 5
-        while retries_left > 0:
+    def _download_hf_repo(self, repo_id, model_id, exclude_filters=None):
+        """Return the complete source directory, or None if cancelled."""
+        excludes = sorted(exclude_filters or [])
+        key = hashlib.sha256(json.dumps([repo_id, excludes]).encode()).hexdigest()[:16]
+        cache = self._download_cache(model_id) / key
+        source = cache / "source"
+        partials = cache / "partial"
+        self._update_install_status(model_id, ModelInstallState.DOWNLOADING, "Downloading...", 0.0)
+        for attempt in range(5):
             try:
-                file_list = []
-                if os.path.isdir(download_folder):
-                    shutil.rmtree(download_folder)
-
-                os.makedirs(download_folder)
-
-                self._update_install_status(
-                    model_id,
-                    ModelInstallState.DOWNLOADING,
-                    "Downloading...",
-                    0.0,
-                )
-
-                # get the commit-id for the huggingface repo that we will be downloading files from.
-                repo_info = self.hf_api.repo_info(repo_id)
-                commit_id = repo_info.sha
-
-                # save the HF repo information to the install_info for this model_id. This information will
-                #  get written into a json file at the end of the install procedure.
+                snapshot = self._download_manifest(cache, repo_id, excludes)
+                revision = snapshot["revision"]
                 self._update_install_info(model_id, "hf_repo_id", repo_id)
-                self._update_install_info(model_id, "hf_commit_id", commit_id)
-
-                self._generate_file_list_from_hf_repo_path(repo_id, file_list)
-                download_list = []
-                total_file_list_size = 0
-                for file in file_list:
-                    file_name: str = file.get("name")
-                    file_size: int = file.get("size")
-                    file_checksum: int = file.get("sha256")
-                    relative_path = os.path.relpath(file_name, repo_id)
-
-                    if exclude_filters:
-                        if does_filename_match_patterns(relative_path, exclude_filters):
-                            print(relative_path, ": Skipped due to exclude filters")
-                            continue
-
-                    total_file_list_size += file_size
-
-                    subfolder = os.path.dirname(relative_path).replace("\\", "/")
-                    relative_filename = os.path.basename(relative_path)
-                    url = hf_hub_url(
-                            repo_id=repo_id, subfolder=subfolder, filename=relative_filename
-                        )
-                    download_list_item = {"filename": relative_path, "subfolder": subfolder, "size": file_size, "sha256": file_checksum, "url": url }
-                    download_list.append( download_list_item )
-
-                if self.show_hf_download_tqdm is True:
-                    bar_format = '{desc}: |{bar}| {percentage:3.0f}% [elapsed: {elapsed}, remaining: {remaining}]'
-                    total_bytes_to_download_gb = total_file_list_size / 1073741824.0
-                    total_bytes_to_download_gb = f"{total_bytes_to_download_gb:.2f}"
-                    progress_bar = tqdm(total = 1000, desc=f'Downloading Repo ({repo_id}, {total_bytes_to_download_gb} GiB)', bar_format=bar_format)
-
-
-                # define a callback. returns True if download is cancelled.
-                def bytes_downloaded_callback(total_bytes_downloaded, total_bytes_to_download):
-                    total_bytes_to_download_gb = total_bytes_to_download / 1073741824.0
-                    total_bytes_to_download_gb = f"{total_bytes_to_download_gb:.2f}"
-                    total_bytes_downloadeded_gb = total_bytes_downloaded / 1073741824.0
-                    total_bytes_downloadeded_gb = f"{total_bytes_downloadeded_gb:.2f}"
-                    status = "Downloading... (" + total_bytes_downloadeded_gb + " / " + total_bytes_to_download_gb + ") GiB"
-                    if total_bytes_to_download > 0:
-                        percent = (total_bytes_downloaded / total_bytes_to_download) * 100.0
-                        self._update_install_status(
-                            model_id,
-                            ModelInstallState.DOWNLOADING,
-                            status,
-                            percent,
-                        )
-
-                        if self.show_hf_download_tqdm is True:
-                           progress_bar.n = percent * 10
-                           progress_bar.refresh()
-
+                self._update_install_info(model_id, "hf_commit_id", revision)
+                files = snapshot["files"]
+                total = sum(files.values())
+                completed = 0
+                with tqdm(total=total, desc=f"Downloading {repo_id}", unit="B", unit_scale=True,
+                          unit_divisor=1024, disable=not self.show_hf_download_tqdm) as bar:
+                    def report(file_bytes):
+                        current = completed + file_bytes
+                        status = f"Downloading... ({current / 2**30:.2f} / {total / 2**30:.2f}) GiB"
+                        self._update_install_status(model_id, ModelInstallState.DOWNLOADING, status,
+                                                    100 * current / total if total else 100)
+                        bar.update(current - bar.n)
                         return self._is_install_cancelled(model_id)
-
-                total_bytes_downloaded = 0
-                #okay, let's download the files one by one.
-                for download_list_item in download_list:
-                   local_filename = os.path.join(download_folder, download_list_item["filename"])
-
-                   # create the subfolder (it may already exist, which is ok)
-                   subfolder=os.path.join(download_folder, download_list_item["subfolder"])
-                   os.makedirs(subfolder,  exist_ok=True)
-
-                   print("Downloading", download_list_item["url"], " to ", local_filename)
-                   downloaded_size = download_file_with_progress(download_list_item["url"], local_filename, bytes_downloaded_callback, total_bytes_downloaded, total_file_list_size,download_list_item["size"])
-
-                   if self._is_install_cancelled(model_id):
-                       return True
-
-                   total_bytes_downloaded += downloaded_size
-
-                return False
-            except Exception as e:
-                    print("Error retry:" + str(e))
-                    retries_left -= 1
-                    if self._is_install_cancelled(model_id):
-                       return True
-
-                    if retries_left <= 0:
-                        raise e
-
-        # There shouldn't be any way to get here..
-        raise RuntimeError(f"Unexpected exit from _download_hf_repo..")
+                    for filename, size in files.items():
+                        destination, partial = source / filename, partials / filename
+                        if not is_subdirectory(destination, source) or not is_subdirectory(partial, partials):
+                            raise ValueError(f"Invalid file path for {repo_id}: {filename}")
+                        url = hf_hub_url(repo_id, filename, revision=revision)
+                        if not download_file_with_progress(url, destination, partial, size, report):
+                            return None
+                        completed += size
+                return source
+            except (OSError, RequestError) as exc:
+                if self._is_install_cancelled(model_id):
+                    return None
+                if attempt == 4:
+                    raise
+                logging.warning("Retrying download of %s: %s", repo_id, exc)
 
     def _install_genai(self, install_id, key):
         model = genai_models.catalog_model(self._weight_path, key)
@@ -834,8 +800,8 @@ class ModelManager:
         model.path.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".genai-install-", dir=model.path.parent) as tmp:
             stage = Path(tmp)
-            source = stage / "download"
-            if self._download_hf_repo(model.entry["repo"], install_id, source, model.entry.get("exclude")):
+            source = self._download_hf_repo(model.entry["repo"], install_id, model.entry.get("exclude"))
+            if source is None:
                 return False
             _, kind = genai_models.pipeline_kind(source, model.entry)
             if genai_models.has_openvino_components(source):
@@ -899,16 +865,14 @@ class ModelManager:
             if repo_id is None:
                 raise RuntimeError(f"Error! 'repo_id' value is None for model_id={model_id}")
 
-            download_folder = 'hf_download_folder'
-
             download_exclude_filters = installable_details["download_exclude_filters"]
 
             # download the hf repo.
             # Note that by design, we want exceptions to be caught by outer try/catch in this function...
             #  so don't be tempted to add another here..
-            download_cancelled = self._download_hf_repo(repo_id, model_id, download_folder, download_exclude_filters)
+            download_folder = self._download_hf_repo(repo_id, model_id, download_exclude_filters)
 
-            if not download_cancelled:
+            if download_folder is not None:
                 # A given install_id may install multiple models. So, iterate through these.
                 for supported_model in installable_details["supported_model_ids"]:
 
@@ -990,13 +954,7 @@ class ModelManager:
                                 # copy the INT8 collateral
                                 shutil.copytree(os.path.join(download_folder, 'INT8'), full_install_path, dirs_exist_ok=True)
 
-            # we redefine this, just to be sure it didn't somehow get changed/corrupted during the
-            # download method.
-            download_folder = 'hf_download_folder'
-            if os.path.isdir(download_folder):
-                shutil.rmtree(download_folder, ignore_errors=True)
-
-            if download_cancelled:
+            else:
                 return False
 
         except Exception as e:
@@ -1067,7 +1025,10 @@ class ModelManager:
 
     def _run_install(self, model_id):
         try:
-            with self.install_lock:
+            cache = self._download_cache(model_id)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            # The GUI and CLI can be running in different processes.
+            with self.install_lock, FileLock(cache.parent / f"{model_id}.lock", timeout=0):
                 if self._is_install_cancelled(model_id):
                     self._finish_install(model_id, ModelInstallState.CANCELLED, "Cancelled")
                     return False
@@ -1161,6 +1122,12 @@ class ModelManager:
                     self._finish_install(model_id, ModelInstallState.FAILED, "Installation failed")
                     return False
 
+                if cache.is_dir():
+                    try:
+                        shutil.rmtree(cache)
+                    except OSError as exc:
+                        logging.warning("Installed %s, but could not remove download cache %s: %s",
+                                        model_id, cache, exc)
                 self._finish_install(model_id, ModelInstallState.COMPLETED, "Installation complete", 100.0)
                 print("Done!")
                 return True

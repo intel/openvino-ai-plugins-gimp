@@ -62,7 +62,9 @@ Open **Stable Diffusion** on a layer without a mask, select the installed model,
 
 ### If installation or startup fails
 
-- GenAI models are downloaded, converted if necessary, and compiled in a temporary directory. The finished model is moved into place only after success. If an install fails, read the details in the **Model** window (or the `model_setup.py` terminal output), correct the problem, and retry. A failed or cancelled GenAI install does not replace a previous export.
+- If an install fails or is cancelled, select the same model again in the **Model** window or `model_setup.py`. Completed files are reused, even after a restart. An interrupted file resumes from the saved byte when the server supports it; otherwise only that file restarts.
+- If GenAI conversion or compilation fails, check the error details, correct the problem, and retry. Conversion uses the saved checkpoint without downloading it again. The previous installation stays in place until the new model is ready.
+- The installer removes the download cache after a successful install. To reclaim space from an abandoned install, close the installers and delete only that model's folder under `.model-downloads` in your weights tree. Your next attempt will download it from scratch.
 - If an updated catalog or dialog does not appear, reinstall the plug-ins from the updated checkout and fully quit and restart GIMP. An older model-manager process may still be serving the previous version. GIMP's **Windows → Dockable Dialogs → Error Console** shows GIMP messages; on Linux, launch GIMP from a terminal with `gimp --verbose --console-messages` to see Python startup errors as well.
 
 ## Adding a GenAI image model

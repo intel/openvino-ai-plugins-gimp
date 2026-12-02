@@ -1,8 +1,13 @@
+import io
 import socket
 import tempfile
 import threading
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
+
+import requests
 
 from gimpopenvino.plugins.openvino_utils.tools.model_install_state import (
     ModelInstallState,
@@ -160,6 +165,65 @@ class ModelInstallLifecycleTests(unittest.TestCase):
                 ModelInstallState.CANCELLED.value,
             )
             manager._download_model.assert_not_called()
+
+    def test_interrupted_download_resumes_without_refetching_completed_files(self):
+        install_id = "sd_15_portrait"
+        for range_status in (206, 200, 416):
+            with self.subTest(range_status=range_status), tempfile.TemporaryDirectory() as weights:
+                manager = self.make_manager(weights)
+                del manager._download_model  # exercise the actual legacy install
+                manager.show_hf_download_tqdm = False
+                manager.installable_model_map[install_id].update(repo_id="test/repo", download_exclude_filters=["*.blob"])
+                manager.hf_api = mock.Mock()
+                manager.hf_api.repo_info.return_value = SimpleNamespace(sha="pinned", siblings=[
+                    SimpleNamespace(rfilename=name, size=size)
+                    for name, size in (("config.json", 2), ("weights.bin", 7), ("unused.blob", 20))])
+                requests_made = []
+                offline = False
+                retrying = False
+
+                def get(url, headers, **kwargs):
+                    nonlocal offline
+                    name = url.split("/resolve/pinned/")[1]
+                    requests_made.append((name, headers.get("Range")))
+                    if offline:
+                        raise requests.ConnectionError("interrupted")
+                    response = requests.Response()
+                    response.status_code = 200
+                    if name == "config.json":
+                        data = b"{}"
+                    elif not retrying:
+                        # Short body, followed by network failure on automatic retries.
+                        data = b"abc"
+                        offline = True
+                    elif headers.get("Range") and range_status == 206:
+                        response.status_code = range_status
+                        response.headers["Content-Range"] = "bytes 3-6/7"
+                        data = b"defg"
+                    elif headers.get("Range") and range_status == 416:
+                        response.status_code = range_status
+                        data = b""
+                    else:
+                        data = b"abcdefg"
+                    response.raw = io.BytesIO(data)
+                    return response
+
+                with mock.patch("requests.get", side_effect=get):
+                    self.assertFalse(manager.install_model(install_id))
+                    self.assertEqual(requests_made[:2], [("config.json", None), ("weights.bin", None)])
+                    self.assertTrue(requests_made[2:])
+                    self.assertEqual(set(requests_made[2:]), {("weights.bin", "bytes=3-")})
+                    requests_made.clear()
+                    offline = False
+                    retrying = True
+                    self.assertTrue(manager.install_model(install_id))
+                expected = [("weights.bin", "bytes=3-")]
+                if range_status == 416:
+                    expected.append(("weights.bin", None))
+                self.assertEqual(requests_made, expected)
+                manager.hf_api.repo_info.assert_called_once()
+                self.assertEqual([p.read_bytes() for p in Path(weights).rglob("weights.bin")], [b"abcdefg"])
+                self.assertFalse(manager._download_cache(install_id).exists())
 
     def test_server_sends_complete_error_details(self):
         server_socket, client_socket = socket.socketpair()

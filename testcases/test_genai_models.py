@@ -1,3 +1,4 @@
+import io
 import json
 import socket
 import subprocess
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+import requests
 from PIL import Image
 
 from gimpopenvino.install_utils import NPUArchitecture
@@ -53,11 +55,22 @@ class GenAIModelsTests(unittest.TestCase):
         return patcher.start()
 
     def download(self, family, exported):
-        def fake(repo, install_id, dest, exclude):
-            snapshot(dest, family, exported)
-            self.manager._update_install_info(install_id, "hf_repo_id", repo)
-            return False
-        self.manager._download_hf_repo = fake
+        files = {"model_index.json": json.dumps({"_class_name": family}).encode()}
+        if exported:
+            files.update({"vae_decoder/openvino_model.xml": b"xml", "vae_decoder/openvino_model.bin": b"ir"})
+        else:
+            files["transformer/model.safetensors"] = b"checkpoint"
+        info = SimpleNamespace(sha="test-revision", siblings=[
+            SimpleNamespace(rfilename=name, size=len(data)) for name, data in files.items()])
+        metadata = self.patch(mock.patch("huggingface_hub.HfApi.repo_info", return_value=info))
+
+        def get(url, **kwargs):
+            name = url.split("/resolve/test-revision/")[1]
+            response = requests.Response()
+            response.status_code = 200
+            response.raw = io.BytesIO(files[name])
+            return response
+        return metadata, self.patch(mock.patch("requests.get", side_effect=get))
 
     def test_catalog_only_entry_installs_preexported_ir_lists_and_generates(self):
         self.download("StableDiffusionXLPipeline", True)
@@ -140,28 +153,40 @@ class GenAIModelsTests(unittest.TestCase):
         model.path.mkdir(parents=True)
         previous = model.path / "previous"
         previous.touch()
-        self.download("StableDiffusionXLInpaintPipeline", False)
+        metadata, transfer = self.download("StableDiffusionXLInpaintPipeline", False)
         with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 3)):
             self.assertFalse(self.manager.install_model(self.key))
         self.assertIn("Optimum export failed", self.manager.get_error_details(self.key)[1])
         self.assertTrue(previous.exists())
         self.assertFalse(list(model.path.parent.glob(".genai-install-*")))
 
+        # A new installer can retry conversion even with no connection to the Hub.
+        self.manager = ModelManager(self.weights, NPUArchitecture.ARCH_NONE, False)
+        metadata.side_effect = transfer.side_effect = AssertionError("unexpected network access")
         def export(cmd, **kwargs):
             self.assertEqual(cmd[cmd.index("--task") + 1], "image-to-image")
+            checkpoint = Path(cmd[cmd.index("--model") + 1]) / "transformer/model.safetensors"
+            self.assertEqual(checkpoint.read_bytes(), b"checkpoint")
             snapshot(Path(cmd[-1]), "StableDiffusionXLInpaintPipeline", True)
             return subprocess.CompletedProcess(cmd, 0)
         with mock.patch("subprocess.run", side_effect=export):
             self.assertTrue(self.manager.install_model(self.key))
         self.assertFalse(previous.exists())
+        self.assertFalse(list(self.weights.rglob("model.safetensors")))
         self.paint.assert_called_once()
 
     def test_cancellation_after_compile_does_not_publish(self):
-        self.download("StableDiffusionPipeline", True)
+        _, transfer = self.download("StableDiffusionPipeline", True)
         self.pipe.compile.side_effect = lambda *a, **kw: self.manager.cancel_install(self.key)
         self.assertFalse(self.manager.install_model(self.key))
         self.assertEqual(self.manager.get_install_status(self.key)["state"], "cancelled")
         self.assertFalse(registry.catalog_model(self.weights, self.key).path.exists())
+        self.assertFalse(list(registry.discover(self.weights)))
+
+        self.pipe.compile.side_effect = None
+        transfer.side_effect = AssertionError("unexpected download after cancellation")
+        self.assertTrue(self.manager.install_model(self.key))
+        self.assertFalse(self.manager._download_cache(self.key).exists())
 
     def test_bad_export_does_not_hide_other_models(self):
         broken = self.weights / "broken"
