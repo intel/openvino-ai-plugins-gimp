@@ -19,7 +19,7 @@
     * SD 3.5 Medium Turbo
     * FLUX.1 Schnell [INT4]
     * [FLUX.2 Klein 4B [FP16]](./Docs/GIMP_StableDiffusion_Usage.md#flux-text-to-image-models)
-    * [Qwen-Image [INT4], Qwen-Image-2.1 [INT4] and Z-Image-Turbo [FP16]](./Docs/GIMP_StableDiffusion_Usage.md#qwen-image-and-z-image-turbo)
+    * [Qwen-Image [INT4], Qwen-Image-2.1 [INT4] and Z-Image-Turbo [FP16]](./Docs/GIMP_StableDiffusion_Usage.md#qwen-image-and-z-image-turbo) (⚠️ a workstation-class system is recommended for the Qwen models: they need at least 32 GB of system memory, 32 GB of virtual memory and 100 GB of free disk space for model conversion)
     * [Other locally exported OpenVINO GenAI image models](./Docs/GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model)
     
 4. [FastSD](https://github.com/rupeshs/fastsdcpu) 

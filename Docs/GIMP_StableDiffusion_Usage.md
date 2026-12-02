@@ -49,6 +49,8 @@ For other models, start with **Advanced Settings** off to use their presets: SD 
 
 ### Qwen-Image and Z-Image-Turbo
 
+> ⚠️ **Warning:** A **workstation-class system is recommended** for Qwen-Image and Qwen-Image-2.1. They need at least **32 GB of system memory (DDR)** and **32 GB of virtual memory** (page file on Windows, swap on Linux), plus at least **100 GB of free disk space** on the weights drive for model conversion. Check these before you start the install.
+
 Install these text-to-image models from **Model Manager** or `python model_setup.py`. The installer converts the original Diffusers checkpoint locally, using INT4 weights for both Qwen models and FP16 for Z-Image-Turbo. INT4 does not reduce the source download sizes shown below. Allow additional disk space for the export and compilation cache. The plug-in requires OpenVINO and OpenVINO GenAI 2026.5 or newer.
 
 | Select in Model Manager | Model ID | Source download | Size | Steps | Guidance |

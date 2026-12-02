@@ -14,7 +14,7 @@ The plugins run inside GIMP (the host application) on the CPU. Model inference i
 
 - Hardware:
   - Intel® CPU. For NPU execution, an Intel® Core™ Ultra platform
-  - 16GB system memory as minimum requirement
+  - 16GB system memory as minimum requirement. A workstation-class system is recommended for the [Qwen-Image models](./GIMP_StableDiffusion_Usage.md#qwen-image-and-z-image-turbo): they need at least 32GB system memory, 32GB virtual memory (page file) and 100GB of free disk space for model conversion
   - internet connection is required for installation
 - Driver:
   - Intel® GPU driver (for GPU execution): Use the most recent driver you have available, e.g. from [Intel® Driver & Support Assistant](https://www.intel.com/content/www/us/en/support/detect.html).
