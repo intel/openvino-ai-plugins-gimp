@@ -18,7 +18,7 @@ Read `model_index.json`, the model card, and the actual file listing. For Huggin
 | Partial export, single-file checkpoint, or unsupported task | Stop before adding an install button that will fail. Name the missing component or unsupported task. If another source is viable, explain the difference and get agreement before substituting it. |
 | Complete local export, no installer requested | Point the user to [local discovery](../../../Docs/GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model). No `install_info.json` is required. |
 
-The [installer](../../../gimpopenvino/plugins/openvino_utils/tools/model_manager.py) treats **any** `*/openvino_model.xml` as a pre-export: it will not repair an incomplete IR repo by converting the remaining components. For raw Diffusers sources, reuse its staged FP16 export through `optimum_cli_compat.py`. Check disk space for source, export and compile cache; confirm before starting a multi-GB download.
+The [installer](../../../gimpopenvino/plugins/openvino_utils/tools/model_manager.py) treats **any** `*/openvino_model.xml` as a pre-export: it will not repair an incomplete IR repo by converting the remaining components. For raw Diffusers sources, reuse its staged export through `optimum_cli_compat.py`. The default weight format is `fp16`; set `weight_format` in the catalog entry for models that need `int4`. Check disk space for source, export and compile cache; confirm before starting a multi-GB download.
 
 ## 2. Make the smallest catalog change
 

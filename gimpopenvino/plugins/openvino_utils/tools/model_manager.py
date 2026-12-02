@@ -811,15 +811,24 @@ class ModelManager:
                 export = stage / "export"
                 export.mkdir()
                 command = [sys.executable, str(Path(__file__).with_name("optimum_cli_compat.py")),
-                           "export", "openvino", "--model", str(source), "--weight-format", "fp16",
-                           "--task", "image-to-image" if kind == "inpainting" else "stable-diffusion",
+                           "export", "openvino", "--model", str(source),
+                           "--weight-format", model.entry.get("weight_format", "fp16"),
+                           "--task", "image-to-image" if kind == "inpainting" else "text-to-image",
                            str(export)]
                 output = export / "export_output.log"
+                # Optimum writes the intermediate floating-point IR to the system temp
+                # directory before INT4 compression, regardless of its output argument.
+                scratch = stage / "tmp"
+                scratch.mkdir()
+                env = dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
                 with output.open("w") as log_file:
-                    result = subprocess.run(command, stdout=log_file, stderr=subprocess.STDOUT)
+                    result = subprocess.run(command, stdout=log_file, stderr=subprocess.STDOUT, env=env)
                 if result.returncode:
-                    tail = output.read_text(errors="replace").splitlines()[-12:]
-                    raise RuntimeError(f"Optimum export failed ({result.returncode}):\n" + "\n".join(tail))
+                    failure_log = self._download_cache(install_id) / output.name
+                    output.replace(failure_log)
+                    tail = failure_log.read_text(errors="replace").splitlines()[-12:]
+                    raise RuntimeError(f"Optimum export failed ({result.returncode}). Full log: {failure_log}\n"
+                                       + "\n".join(tail))
 
             if self._is_install_cancelled(install_id):
                 return False

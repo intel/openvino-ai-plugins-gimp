@@ -48,13 +48,17 @@ For other models, start with **Advanced Settings** off to use their presets: SD 
 
 ### Qwen-Image and Z-Image-Turbo
 
-Install these text-to-image models from **Model Manager** or `python model_setup.py`. The installer downloads the original Diffusers checkpoint and converts it to FP16 locally. The sizes below are for the source only: allow additional disk space for the export and compilation cache. The plug-in requires OpenVINO and OpenVINO GenAI 2026.5 or newer.
+Install these text-to-image models from **Model Manager** or `python model_setup.py`. The installer converts the original Diffusers checkpoint locally, using INT4 weights for both Qwen models and FP16 for Z-Image-Turbo. INT4 does not reduce the source download sizes shown below. Allow additional disk space for the export and compilation cache. The plug-in requires OpenVINO and OpenVINO GenAI 2026.5 or newer.
 
 | Select in Model Manager | Model ID | Source download | Size | Steps | Guidance |
 | --- | --- | --- | --- | --- | --- |
-| Qwen-Image [FP16] | `qwen_image` | [Qwen/Qwen-Image](https://huggingface.co/Qwen/Qwen-Image), about 58 GB | 1328 x 1328 | 50 | 4.0 |
-| Qwen-Image-2.1 [FP16] | `qwen_image_2_1` | [Qwen/Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1), about 33 GB | 2048 x 2048 | 40 | 1.0 |
+| Qwen-Image [INT4] | `qwen_image` | [Qwen/Qwen-Image](https://huggingface.co/Qwen/Qwen-Image), about 58 GB | 1328 x 1328 | 50 | 4.0 |
+| Qwen-Image-2.1 [INT4] | `qwen_image_2_1` | [Qwen/Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1), about 33 GB | 2048 x 2048 | 40 | 1.0 |
 | Z-Image-Turbo [FP16] | `z_image_turbo` | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), about 33 GB | 1024 x 1024 | 9 | 0.0 |
+
+If you already installed a Qwen FP16 export, select the **[INT4]** entry to install the new version alongside it. Your FP16 files are not overwritten. If a previous conversion failed, the installer reuses its saved source checkpoint.
+
+During INT4 conversion, Optimum writes a temporary floating-point export before compressing it. Allow room on the weights drive for that intermediate model as well as the downloaded checkpoint and final export. The installer uses the weights drive rather than the system temp directory for this step.
 
 Open **Stable Diffusion** on a layer without a mask, select the installed model, and click **Load Models**. Both Qwen models accept a negative prompt when guidance is above 1.0; leaving it blank does not disable guidance. Z-Image-Turbo is distilled for unguided generation and does not use a negative prompt.
 
@@ -63,7 +67,7 @@ Open **Stable Diffusion** on a layer without a mask, select the installed model,
 ### If installation or startup fails
 
 - If an install fails or is cancelled, select the same model again in the **Model** window or `model_setup.py`. Completed files are reused, even after a restart. An interrupted file resumes from the saved byte when the server supports it; otherwise only that file restarts.
-- If GenAI conversion or compilation fails, check the error details, correct the problem, and retry. Conversion uses the saved checkpoint without downloading it again. The previous installation stays in place until the new model is ready.
+- If GenAI conversion or compilation fails, check the error details, correct the problem, and retry. When Optimum exits with an error, the details include the path to its full `export_output.log`. Conversion uses the saved checkpoint without downloading it again. The previous installation stays in place until the new model is ready.
 - The installer removes the download cache after a successful install. To reclaim space from an abandoned install, close the installers and delete only that model's folder under `.model-downloads` in your weights tree. Your next attempt will download it from scratch.
 - If an updated catalog or dialog does not appear, reinstall the plug-ins from the updated checkout and fully quit and restart GIMP. An older model-manager process may still be serving the previous version. GIMP's **Windows → Dockable Dialogs → Error Console** shows GIMP messages; on Linux, launch GIMP from a terminal with `gimp --verbose --console-messages` to see Python startup errors as well.
 

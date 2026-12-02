@@ -2,6 +2,7 @@ import io
 import json
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -101,6 +102,40 @@ class GenAIModelsTests(unittest.TestCase):
         engine("a tree", guidance_scale=1.0)
         self.assertNotIn("negative_prompt", self.pipe.generate.call_args.kwargs)
 
+    def test_text_to_image_export_uses_int4_only_for_qwen(self):
+        run_child = subprocess.run
+        for key, family, weight_format in (
+            ("qwen_image", "QwenImagePipeline", "int4"),
+            ("qwen_image_2_1", "QwenImage21Pipeline", "int4"),
+            ("z_image_turbo", "ZImagePipeline", "fp16"),
+        ):
+            with self.subTest(model=key):
+                self.download(family, False)
+                if weight_format == "int4":
+                    # A previous FP16 install must not satisfy the INT4 offer.
+                    previous = self.weights / "stable-diffusion-ov" / key
+                    snapshot(previous, family, True)
+
+                def export(command, **kwargs):
+                    source = Path(command[command.index("--model") + 1])
+                    self.assertTrue((source / "transformer/model.safetensors").is_file())
+                    scratch = run_child([sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"],
+                                        env=kwargs["env"], check=True, capture_output=True, text=True)
+                    stage = Path(command[-1]).parent
+                    self.assertTrue(Path(scratch.stdout.strip()).is_relative_to(stage))
+                    snapshot(Path(command[-1]), family, True)
+                    return subprocess.CompletedProcess(command, 0)
+
+                with mock.patch("subprocess.run", side_effect=export) as run:
+                    self.assertTrue(self.manager.install_model(key))
+                run.assert_called_once()
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("--weight-format") + 1], weight_format)
+                self.assertEqual(command[command.index("--task") + 1], "text-to-image")
+                if weight_format == "int4":
+                    self.assertFalse((previous / "install_info.json").exists())
+                    self.assertTrue((previous / "model_index.json").is_file())
+
     def test_qwen_image_2_1_preset_and_minimum_steps(self):
         model = registry.catalog_model(self.weights, "qwen_image_2_1")
         self.assertEqual(model.entry["repo"], "Qwen/Qwen-Image-2.1")
@@ -154,9 +189,17 @@ class GenAIModelsTests(unittest.TestCase):
         previous = model.path / "previous"
         previous.touch()
         metadata, transfer = self.download("StableDiffusionXLInpaintPipeline", False)
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 3)):
+        def fail(cmd, stdout, **kwargs):
+            stdout.write("first diagnostic\n" + "more output\n" * 20 + "write failed\n")
+            return subprocess.CompletedProcess(cmd, 3)
+
+        with mock.patch("subprocess.run", side_effect=fail):
             self.assertFalse(self.manager.install_model(self.key))
-        self.assertIn("Optimum export failed", self.manager.get_error_details(self.key)[1])
+        details = self.manager.get_error_details(self.key)[1]
+        log = self.manager._download_cache(self.key) / "export_output.log"
+        self.assertIn(str(log), details)
+        self.assertIn("write failed", details)
+        self.assertIn("first diagnostic", log.read_text())
         self.assertTrue(previous.exists())
         self.assertFalse(list(model.path.parent.glob(".genai-install-*")))
 

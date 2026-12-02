@@ -63,13 +63,17 @@
     "defaults": {"steps": 4, "guidance": 0.0, "max_guidance": 1.0, "negative_prompt": false}
   },
   "qwen_image": {
-    "name": "Qwen-Image [FP16]",
+    "name": "Qwen-Image [INT4]",
     "repo": "Qwen/Qwen-Image",
+    "path": "qwen-image-ov-int4",
+    "weight_format": "int4",
     "defaults": {"width": 1328, "height": 1328, "steps": 50, "guidance": 4.0, "default_negative_prompt": " "}
   },
   "qwen_image_2_1": {
-    "name": "Qwen-Image-2.1 [FP16]",
+    "name": "Qwen-Image-2.1 [INT4]",
     "repo": "Qwen/Qwen-Image-2.1",
+    "path": "qwen-image-2.1-ov-int4",
+    "weight_format": "int4",
     "exclude": ["assets/*"],
     "defaults": {"width": 2048, "height": 2048, "steps": 40, "min_steps": 2, "guidance": 1.0, "default_negative_prompt": " "}
   },
