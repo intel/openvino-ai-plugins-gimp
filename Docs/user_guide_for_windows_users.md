@@ -10,7 +10,7 @@
 
 ### Prerequisites
 
-The plugins always run on the CPU. Intel® integrated and discrete GPUs, and the NPU on Intel® Core™ Ultra processors, are used when their drivers are installed.
+The plugins run inside GIMP (the host application) on the CPU. Model inference is executed by OpenVINO™ and can use the Intel® CPU, Intel® integrated/discrete GPU, or the NPU on Intel® Core™ Ultra processors when the corresponding drivers are installed.
 
 - Hardware:
   - Intel® CPU. For NPU execution, an Intel® Core™ Ultra platform

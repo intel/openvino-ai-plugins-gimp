@@ -58,7 +58,7 @@ Please follow below steps to execute Stable-Diffusion - Stable Diffusion 1.5 INT
 
     >**Notes:**
     > - Only Intel® devices are supported (CPU, NPU, integrated GPU, Intel® discrete GPUs)
-    > - Power Mode is available on systems with an NPU. Users can select between the following options depending on their use case:
+    > - Power Mode is available only for models that support it, and on systems with an Intel® NPU. Users can select between the following options depending on their use case:
     >   - Best Performance
     >   - Best Power Efficiency
     >   - Balanced
