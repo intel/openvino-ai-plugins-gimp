@@ -1,6 +1,6 @@
 # OpenVINO™ AI Plugins for GIMP [![Mentioned in Awesome OpenVINO](https://awesome.re/mentioned-badge-flat.svg)](https://github.com/openvinotoolkit/awesome-openvino)
 
-<br>Dedicated for GIMP 3, Python 3 and OpenVINO™.<br> :star: :star: :star: :star: are welcome.<br>
+<br>Dedicated for GIMP 3 (3.0 or newer, tested with 3.2), Python 3.10 - 3.14 and OpenVINO™.<br> :star: :star: :star: :star: are welcome.<br>
 
 ## Current list of plugins:
 1. Super-Resolution 
@@ -12,6 +12,7 @@
     * SD 1.5 Controlnet-OpenPose 
     * SD 1.5 Controlnet-CannyEdge 
     * SD 1.5 Controlnet-Scribble 
+    * SD 1.5 Controlnet-Reference-Only 
     * SDXL (Turbo, Base)
     * SDXL Inpainting 
     * SD 3.0 Medium
@@ -50,7 +51,7 @@ Please raise a PR for any new features, modifications, or bug fixes.
 For detailed steps and tips please refer [User guide for Windows](./Docs/user_guide_for_windows_users.md).
 
 ### Linux
-The plugins require GIMP 3.0 or newer. This plugin is tested on Ubuntu 24.04. Use GIMP from your distribution's packages if it provides 3.0 or newer, otherwise build it from source. Flatpak is not supported.<br>
+The plugins require GIMP 3.0 or newer. This plugin is tested on Ubuntu 24.04. On distributions that support snaps you can install GIMP and the plugins from the Snap Store. Otherwise, use GIMP from your distribution's packages if it provides 3.0 or newer, or build it from source. Flatpak is not supported.<br>
 For detailed steps and tips please refer to [Linux Installation Guide](./Docs/linux_install_guide.md).
 
 # OpenVINO™ Image Generation Plugin
@@ -104,14 +105,23 @@ These steps apply to models that show **Use Initial Image**, such as the SD 1.5 
 5. Follow steps 4,5 from section A.
 6. Click on “Generate”. Wait for the total inference steps to get completed.
 
-#### G. Stable-Diffusion-3.0 Medium & Stable-Diffusion-3.5 Medium Turbo
+#### G. Stable-Diffusion-1.5 Controlnet-Reference-Only - Make sure to download and convert the model during install process.
+The generated image follows the style and content of a reference image.
+1. Open the image that you want to use as the reference.
+2. Select **Layer → OpenVINO-AI-Plugins → Image Generation**.
+3. Choose the Stable Diffusion 1.5 [Controlnet Reference-Only] [FP16] model from the drop down list.
+4. "Use Initial Image" is selected automatically for ControlNet models and cannot be cleared. The image open in the canvas is used unless you browse to a different file.
+5. Follow steps 4,5 from section A.
+6. Click on “Generate”. Wait for the total inference steps to get completed.
+
+#### H. Stable-Diffusion-3.0 Medium & Stable-Diffusion-3.5 Medium Turbo
 Please see [Stable Diffusion 3 User Guide](./Docs/stable-diffusion-v3.md) for details
 _With Advanced Setting and Power Mode_
 For SD3.5 Medium Turbo - The dialog limits Guidance Scale to 0.0 - 1.0. Also, with the Turbo version one can generate valid images in as few as 4 iterations.<br>
 ⚠️ **Disclaimer**  
 The very first time you do "Load Models", it may take a few minutes. Subsequent runs will be much faster once the model is cached.
 
-#### H. SDXL 
+#### I. SDXL 
 For SDXL Turbo - The dialog limits Guidance Scale to 0.0 - 1.0. Also, for number of inference steps use between 2-5 for best result.<br>
 ⚠️ **Disclaimer**  
 The very first time you do "Load Models", it may take a few minutes. Subsequent runs will be much faster once the model is cached.

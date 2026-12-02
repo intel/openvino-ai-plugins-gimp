@@ -2,7 +2,7 @@
 
 # Using Image Generation in GIMP
 
-After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now start GIMP application from Start Menu on Windows, or from the Application Launcher in Ubuntu. 
+After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now start GIMP application from Start Menu on Windows, or from the Application Launcher on Linux. If you built GIMP from source on Linux, start it with the launcher script instead (see [Start GIMP](linux_install_guide.md#start-gimp)). 
 
 >Notes: This section runs `SD-1.5 Square (512x512)` as an example. 
 
@@ -28,8 +28,9 @@ After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now star
     ![](figs/stable-diffusion_model4.png)
     
     >**Notes:**
-    > - The SD 1.5 Square installer provides multiple precision variants. The ControlNet entries install FP16. Other entries install the precision shown in their name.
-    > - By default, weights are stored under `~/openvino-ai-plugins-gimp/weights` on Linux or `%USERPROFILE%\openvino-ai-plugins-gimp\weights` on Windows.
+    > - The SD 1.5 Square installer provides INT8, INT8A16, and FP16 precision. On systems with an NPU 5000 series or newer (e.g. Intel® Core™ Ultra Series 3, Panther Lake), an FP8 model is also available. The ControlNet entries install FP16. Other entries install the precision shown in their name.
+    > - Weights are saved at `C:\Users\<user_name>\openvino-ai-plugins-gimp\weights` on Windows and `~/openvino-ai-plugins-gimp/weights` on Linux, or in the `weights` folder under `GIMP_OPENVINO_MODELS_PATH` if you set that environment variable.
+    > - After an NPU driver update, the "Installed" button of models that are compiled for the NPU changes to "Update". Click it to recompile the model for the new driver.
 
 You can also run `python model_setup.py` from the repository root in the plug-in's Python environment. It uses the same catalog as the **Model** window. Enter the number next to the model name in *your* menu; enter `0` to exit.
 
@@ -116,7 +117,7 @@ Follow these steps to run the Stable Diffusion 1.5 INT8A16 model. For other work
     ![](figs/gimp_sd_ui.png)
 
     >**Notes:**
-    > - Only Intel® devices are supported (CPU, NPU, integraged GPU, Intel® discrete GPUs)
+    > - Only Intel® devices are supported (CPU, NPU, integrated GPU, Intel® discrete GPUs)
     > - Power Mode appears under **Advanced Settings** when the model and available devices offer more than one profile (for SD 1.5 Square, when an NPU is available). Users can select between the following options depending on their use case:
     >   - Best Performance
     >   - Best Power Efficiency

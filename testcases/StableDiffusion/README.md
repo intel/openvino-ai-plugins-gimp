@@ -44,6 +44,10 @@ Run the Image Generation runner with `-h` to see its options.
 ```
 python openvino-ai-plugins-gimp\testcases\StableDiffusion\stable_diffusion_engine_tc.py -h
 ``` 
+Use the -l option to list the installed models and the names to pass to -m:
+```
+python openvino-ai-plugins-gimp\testcases\StableDiffusion\stable_diffusion_engine_tc.py -l
+```
 You should see the following output:
   ![](../../Docs/figs/standalone3.png) 
 
@@ -65,10 +69,10 @@ python openvino-ai-plugins-gimp\testcases\StableDiffusion\stable_diffusion_engin
 ```
   ![](../../Docs/figs/standalone4.png) 
 
-In the output above, you should see the iterations per second. This is an instantaenous measurement, and not an average. It gives you a general idea of the speed of Unet, but the more important number is the Image generation time (red arrow at the bottom).
+In the output above, you should see the iterations per second. This is an instantaneous measurement, and not an average. It gives you a general idea of the speed of Unet, but the more important number is the Image generation time (red arrow at the bottom).
  
-### Example 2: Overriding the devlces
-Command line options allow you to over ride the devices in config.json without having to modify the config. For example, moving the Text Encoder to GPU in the power efficiency mode:
+### Example 2: Overriding the devices
+Command line options allow you to override the devices in config.json without having to modify the config. For example, moving the Text Encoder to GPU in the power efficiency mode:
 ```
 python openvino-ai-plugins-gimp\testcases\StableDiffusion\stable_diffusion_engine_tc.py -m sd_1.5_square_int8 -pm "best power efficiency" -td GPU
 ```
