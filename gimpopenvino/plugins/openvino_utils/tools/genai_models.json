@@ -95,5 +95,14 @@
     "max_guidance": 1.0,
     "negative_prompt": false
   }
-}
+},
+  "flux_1_fill_dev": {
+    "name": "FLUX.1 Fill [Inpainting] [INT4]",
+    "repo": "black-forest-labs/FLUX.1-Fill-dev",
+    "path": "flux-1-fill-dev-ov-int4",
+    "weight_format": "int4",
+    "kind": "inpainting",
+    "exclude": ["flux1-fill-dev.safetensors", "ae.safetensors", "*.jpg", "*.png"],
+    "defaults": {"steps": 28, "guidance": 30.0, "max_guidance": 50.0, "negative_prompt": false}
+  }
 }
