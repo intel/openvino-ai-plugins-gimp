@@ -78,7 +78,7 @@ Open **Image Generation** on a layer without a mask, select the installed model,
 
 Contributors using Copilot can ask it to **use the `add-genai-model` skill** with a Hugging Face URL or local export path. The [skill](../.github/skills/add-genai-model/SKILL.md) walks through checking the source, adding a catalog entry if needed, and testing generation.
 
-**Already have an OpenVINO export?** Place the entire exported folder under your configured `weights` directory, for example `weights/stable-diffusion-ov/my-model/`. Keep `model_index.json`, the scheduler, tokenizers and component IR files together. Reopen the Stable Diffusion dialog. No catalog entry or `install_info.json` is needed. A raw Diffusers checkout, a standalone `.safetensors` file, or an export the installed OpenVINO GenAI cannot open is not a runnable model. Inpainting entries appear when the active layer has a mask.
+**Already have an OpenVINO export?** Place the entire exported folder under your configured `weights` directory, for example `weights/stable-diffusion-ov/my-model/`. Keep `model_index.json`, the scheduler, tokenizers and component IR files together. Reopen the Image Generation dialog. No catalog entry or `install_info.json` is needed. A raw Diffusers checkout, a standalone `.safetensors` file, or an export the installed OpenVINO GenAI cannot open is not a runnable model. Inpainting entries appear when the active layer has a mask.
 
 **To offer a model in the installer**, add one entry to [genai_models.json](../gimpopenvino/plugins/openvino_utils/tools/genai_models.json). For example:
 

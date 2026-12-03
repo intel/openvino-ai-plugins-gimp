@@ -18,9 +18,9 @@
     * SD 3.0 Medium
     * SD 3.5 Medium Turbo
     * FLUX.1 Schnell [INT4]
-    * [FLUX.2 Klein 4B [FP16]](./Docs/GIMP_StableDiffusion_Usage.md#flux-text-to-image-models)
-    * [Qwen-Image [INT4], Qwen-Image-2.1 [INT4] and Z-Image-Turbo [FP16]](./Docs/GIMP_StableDiffusion_Usage.md#qwen-image-and-z-image-turbo) (⚠️ a workstation-class system is recommended for the Qwen models: they need at least 32 GB of system memory, 32 GB of virtual memory and 100 GB of free disk space for model conversion)
-    * [Other locally exported OpenVINO GenAI image models](./Docs/GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model)
+    * [FLUX.2 Klein 4B [FP16]](./Docs/GIMP_ImageGeneration_Usage.md#flux-text-to-image-models)
+    * [Qwen-Image [INT4], Qwen-Image-2.1 [INT4] and Z-Image-Turbo [FP16]](./Docs/GIMP_ImageGeneration_Usage.md#qwen-image-and-z-image-turbo) (⚠️ a workstation-class system is recommended for the Qwen models: they need at least 32 GB of system memory, 32 GB of virtual memory and 100 GB of free disk space for model conversion)
+    * [Other locally exported OpenVINO GenAI image models](./Docs/GIMP_ImageGeneration_Usage.md#adding-a-genai-image-model)
     
 4. [FastSD](https://github.com/rupeshs/fastsdcpu) 
     * rupeshs/sd-turbo-openvino
@@ -55,7 +55,7 @@ The plugins require GIMP 3.0 or newer. This plugin is tested on Ubuntu 24.04. On
 For detailed steps and tips please refer to [Linux Installation Guide](./Docs/linux_install_guide.md).
 
 # OpenVINO™ Image Generation Plugin
-Open **Model** to install a model before generating. The [Image Generation guide](./Docs/GIMP_StableDiffusion_Usage.md) covers the shared GUI/CLI catalog, local OpenVINO exports, and installation errors. FastSD uses a separate model manager.
+Open **Model** to install a model before generating. The [Image Generation guide](./Docs/GIMP_ImageGeneration_Usage.md) covers the shared GUI/CLI catalog, local OpenVINO exports, and installation errors. FastSD uses a separate model manager.
 
 #### A. Prompt to Image
 1. You can start with a blank canvas or create/choose a layer

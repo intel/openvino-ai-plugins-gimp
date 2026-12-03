@@ -14,7 +14,7 @@ The plugins run inside GIMP (the host application) on the CPU. Model inference i
 
 - Hardware:
   - Intel® CPU. For NPU execution, an Intel® Core™ Ultra platform
-  - 16GB system memory as minimum requirement. A workstation-class system is recommended for the [Qwen-Image models](./GIMP_StableDiffusion_Usage.md#qwen-image-and-z-image-turbo): they need at least 32GB system memory, 32GB virtual memory (page file) and 100GB of free disk space for model conversion
+  - 16GB system memory as minimum requirement. A workstation-class system is recommended for the [Qwen-Image models](./GIMP_ImageGeneration_Usage.md#qwen-image-and-z-image-turbo): they need at least 32GB system memory, 32GB virtual memory (page file) and 100GB of free disk space for model conversion
   - internet connection is required for installation
 - Driver:
   - Intel® GPU driver (for GPU execution): Use the most recent driver you have available, e.g. from [Intel® Driver & Support Assistant](https://www.intel.com/content/www/us/en/support/detect.html).
@@ -124,7 +124,7 @@ Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.
     > __Important__:
     > The plugins record the location of `gimpenv3`. Don't move or rename `gimpenv3` or the repo after installing. If you do, run `install.bat` again from the folder that contains the repo.
 
-- After creating python environment, gimpenv3, and downloaded necessary packages, you can now launch GIMP application. See the [Usage Guide](GIMP_StableDiffusion_Usage.md) for Running Image Generation example.
+- After creating python environment, gimpenv3, and downloaded necessary packages, you can now launch GIMP application. See the [Usage Guide](GIMP_ImageGeneration_Usage.md) for Running Image Generation example.
 
 ### Verify Installation
 Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Semantic Segmentation, Super Resolution, Image Generation and FastSD.
@@ -140,11 +140,11 @@ C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe -c "import openvino as ov; prin
 This should print e.g. `['CPU', 'GPU', 'NPU']`. If GPU or NPU is missing, install or update the driver (see [Prerequisites](#prerequisites)) and run `install.bat` again.
 
 ### Downloading more models later
-You can install models for **Image Generation** at any time from the **Model** button in the Image Generation dialog (see the [Usage Guide](GIMP_StableDiffusion_Usage.md)), or with the console model downloader:
+You can install models for **Image Generation** at any time from the **Model** button in the Image Generation dialog (see the [Usage Guide](GIMP_ImageGeneration_Usage.md)), or with the console model downloader:
 ```sh
 C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe C:\Users\Public\GIMP\openvino-ai-plugins-gimp\model_setup.py
 ```
-Both offer the same models, including [FLUX](./GIMP_StableDiffusion_Usage.md#flux-text-to-image-models) and [Qwen-Image and Z-Image-Turbo](./GIMP_StableDiffusion_Usage.md#qwen-image-and-z-image-turbo).
+Both offer the same models, including [FLUX](./GIMP_ImageGeneration_Usage.md#flux-text-to-image-models) and [Qwen-Image and Z-Image-Turbo](./GIMP_ImageGeneration_Usage.md#qwen-image-and-z-image-turbo).
 
 Models are stored in `%USERPROFILE%\openvino-ai-plugins-gimp\weights`, separate from the cloned repo, and are kept when you update or reinstall the plugins. To change the model base directory, set `GIMP_OPENVINO_MODELS_PATH` before installing and keep it set when running the downloader or starting GIMP.
 
