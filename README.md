@@ -65,6 +65,8 @@ Open **Model** to install a model before generating. The [Image Generation guide
 5. Enter prompt and other parameters
 6. Click on “Generate”. Wait for the total inference steps to get completed.
 
+Each generated layer records the model, prompt, seed and other settings that produced it. Select that layer and open **Image Generation** again to load them; see [Regenerate an image](./Docs/GIMP_ImageGeneration_Usage.md#regenerate-an-image).
+
 #### B. Image to Image
 These steps apply to models that show **Use Initial Image**, such as the SD 1.5 Square models. Models that run through OpenVINO GenAI (SD 1.5 LCM, SDXL, SD 3, FLUX, Qwen-Image, Z-Image-Turbo and local exports) generate from the text prompt only.
 1. Create or choose a layer or open an image
