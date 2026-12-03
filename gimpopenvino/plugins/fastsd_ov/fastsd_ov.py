@@ -26,7 +26,7 @@ sys.path.extend(
 )
 from gi.repository import GimpUi
 from tools.openvino_common.models_ov.fastsd.model_config import ModelConfig
-from tools.tools_utils import SDOptionCache, config_path_dir
+from tools.tools_utils import SDOptionCache, config_path_dir, start_model_server
 
 HOST = "127.0.0.1"  # The server's hostname or IP address
 PORT = 65432  # The port used by the server
@@ -387,12 +387,7 @@ class FastSDPlugin(Gimp.PlugIn):
         except:
             print("No stable-diffusion model server found to kill")
 
-        if sys.platform == "win32":
-            creationflags = subprocess.CREATE_NO_WINDOW
-        else:
-            creationflags = 0  # N/A on linux
-
-        process = subprocess.Popen(
+        process = start_model_server(
             [
                 python_path,
                 server_path,
@@ -400,6 +395,7 @@ class FastSDPlugin(Gimp.PlugIn):
                 str(supported_devices),
                 device_power_mode,
             ],
+            "fastsd_server.log",
             cwd=str(get_bin_dir(python_path)),
             close_fds=True,
         )

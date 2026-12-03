@@ -9,6 +9,8 @@ import os
 import socket
 import subprocess
 
+from tools.tools_utils import start_model_server
+
 class ErrorWindow(Gtk.Dialog):
     def __init__(self, parent, summary, details):
         Gtk.Dialog.__init__(self, title="Error", transient_for=parent, flags=0)
@@ -66,17 +68,9 @@ class ModelManagementWindow(Gtk.Window):
 
         #if it's not running already, start it up!
         if( self.is_server_running() is False ):
-            if sys.platform == 'win32':
-                creationflags = subprocess.CREATE_NO_WINDOW 
-            else:
-                creationflags = 0 # N/A on linux 
-                
-            _process = subprocess.Popen([python_path, server_path],     
-                                        creationflags=creationflags,
-                                        stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE,
-                                        text=True,
-                                        close_fds=True)
+            _process = start_model_server([python_path, server_path],
+                                          "model_management_server.log",
+                                          close_fds=True)
 
         # make sure that the server is running before we proceed...
         connect_retries = 30

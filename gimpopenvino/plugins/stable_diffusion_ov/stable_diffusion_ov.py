@@ -31,7 +31,7 @@ PORT = 65432  # The port used by the server
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","openvino_utils")])
 from plugin_utils import *
 from model_management_window import ModelManagementWindow
-from tools.tools_utils import base_model_dir, config_path_dir, SDOptionCache
+from tools.tools_utils import base_model_dir, config_path_dir, SDOptionCache, start_model_server
 
 _ = gettext.gettext
 image_paths = {
@@ -244,28 +244,13 @@ def async_load_models(python_path, server_path, model_name, supported_devices, d
     except:
         print("No stable-diffusion model server found to kill")
 
-    if sys.platform == 'win32':
-        creationflags = subprocess.CREATE_NO_WINDOW 
-    else:
-        creationflags = 0 # N/A on linux 
-  
-    #if not show_console:
-    #     process = subprocess.Popen([python_path, server_path, model_name, str(supported_devices), device_power_mode],
-    #                             creationflags=creationflags, 
-    #                             stdout=subprocess.PIPE,
-    #                             stderr=subprocess.PIPE,
-    #                             text=True,
-    #                             close_fds=True)
-    # else: 
-    #     process = subprocess.Popen([python_path, server_path, model_name, str(supported_devices), device_power_mode],
-    #                             close_fds=True)
-
-    process = subprocess.Popen([python_path, 
-                                server_path, 
-                                model_name, 
-                                str(supported_devices), 
-                                device_power_mode],
-                                close_fds=True)
+    process = start_model_server([python_path,
+                                  server_path,
+                                  model_name,
+                                  str(supported_devices),
+                                  device_power_mode],
+                                 "stable_diffusion_server.log",
+                                 close_fds=True)
 
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:

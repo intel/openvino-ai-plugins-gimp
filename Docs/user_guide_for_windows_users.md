@@ -146,6 +146,15 @@ C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe C:\Users\Public\GIMP\openvino-a
 ```
 Models are stored in `%USERPROFILE%\openvino-ai-plugins-gimp`. This is a separate folder from the cloned repo; it holds only the models (in `weights`) and temporary download files (in `mms_tmp`), and is kept when you update or reinstall the plugins. To store models somewhere else, set the `GIMP_OPENVINO_MODELS_PATH` environment variable before installing and keep it set when starting GIMP.
 
+### Model server logs
+The Image Generation, FastSD and model management plugins each start a Python model server in the background. On Windows its console window is hidden, and its output goes to a log file in the models folder: `stable_diffusion_server.log`, `fastsd_server.log` or `model_management_server.log`. Each file is overwritten when its server starts. Check these logs if a model fails to load or install.
+
+To show the console windows instead, set `GIMP_OPENVINO_SHOW_CONSOLE` to `1` and restart GIMP:
+```sh
+setx GIMP_OPENVINO_SHOW_CONSOLE 1
+```
+To hide them again, run `reg delete HKCU\Environment /v GIMP_OPENVINO_SHOW_CONSOLE /f` and restart GIMP.
+
 ### Updating
 ```sh
 cd C:\Users\Public\GIMP\openvino-ai-plugins-gimp
