@@ -31,7 +31,8 @@ PORT = 65432  # The port used by the server
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","openvino_utils")])
 from plugin_utils import *
 from model_management_window import ModelManagementWindow
-from tools.tools_utils import base_model_dir, config_path_dir, SDOptionCache
+from tools.tools_utils import (base_model_dir, config_path_dir, SDOptionCache, start_model_server,
+    server_log_path, show_server_console)
 
 _ = gettext.gettext
 image_paths = {
@@ -326,8 +327,10 @@ def async_load_models(python_path, server_path, model_name, supported_devices, d
             s.bind((HOST, 65433))
             s.listen()
             s.settimeout(1.0)
-            process = subprocess.Popen([python_path, server_path, model_name, str(supported_devices),
-                                        device_power_mode], close_fds=True)
+            process = start_model_server([python_path, server_path, model_name,
+                                          str(supported_devices), device_power_mode],
+                                         "stable_diffusion_server.log",
+                                         close_fds=True)
             while True:
                 try:
                     conn, addr = s.accept()
@@ -905,7 +908,11 @@ def run(procedure, run_mode, image, layer, config, data):
                 if loaded:
                     sd_option_cache.set("model_name", model_name)
                 else:
-                    show_dialog(_("Could not load the model. Check the inference console for details."),
+                    if sys.platform == "win32" and not show_server_console():
+                        details = _("See {} for details.").format(server_log_path("stable_diffusion_server.log"))
+                    else:
+                        details = _("Check the inference console for details.")
+                    show_dialog(_("Could not load the model.") + " " + details,
                                 _("Model load failed"), "error", image_paths)
                 sd_option_cache.save()
                 refresh_controls()
