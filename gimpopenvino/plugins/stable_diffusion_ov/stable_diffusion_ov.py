@@ -95,14 +95,19 @@ def read_generation_params(drawable):
 
 
 def find_generation_params(image, drawables):
-    """Settings from the selected layer, else from the first generated layer in the image."""
+    """Settings recorded on the selected layer, or None if there are none."""
     if not image:
         return None
-    candidates = list(drawables or [])
-    try:
-        candidates += list(image.get_selected_layers()) + list(image.get_layers())
-    except Exception:
-        pass
+    if drawables is None:
+        drawables = []
+    elif not isinstance(drawables, (list, tuple)):
+        drawables = [drawables]
+    candidates = list(drawables)
+    if not candidates:
+        try:
+            candidates = list(image.get_selected_layers())
+        except Exception:
+            candidates = []
     for drawable in candidates:
         params = read_generation_params(drawable)
         if params:
@@ -728,20 +733,16 @@ def run(procedure, run_mode, image, layer, config, data):
         initialImage_checkbox.connect("toggled", refresh_controls)
         adv_power_mode_combo.connect("changed", refresh_controls)
 
-        # Restore the settings recorded on a previously generated layer.
-        generation_params = find_generation_params(image, layer)
-
-        def load_generation_params(_widget):
-            if busy:
-                return
-            params = generation_params
+        # Fill the dialog from the settings recorded on the selected layer, if it has any.
+        # With no image, no selected layer, or a layer without settings, keep the cached settings.
+        def apply_generation_params(params):
             notes = []
             adv_checkbox.set_active(True)  # seed and steps are only used in advanced mode
             model_id = params.get("model_name")
             if model_id in specs:
                 model_combo.set_active(model_id)
             else:
-                notes.append(_("The model '{}' is not installed or does not fit this image "
+                notes.append(_("Model '{}' is not installed or does not fit this image "
                                "(inpainting models need a layer with a mask).").format(model_id))
             refresh_controls()  # applies model defaults first; recorded values override them below
 
@@ -763,27 +764,31 @@ def run(procedure, run_mode, image, layer, config, data):
             init_image = params.get("initial_image")
             if init_image:
                 if os.path.basename(init_image) == INIT_LAYER_IMAGE:
-                    file_entry.set_text("")
-                    initialImage_checkbox.set_active(True)
-                    notes.append(_("This image was generated from a canvas layer. Run from the "
-                                   "original image to use the same initial image."))
+                    # Not re-enabled automatically: the canvas now holds the generated image.
+                    notes.append(_("It was generated from a canvas layer; run from the original "
+                                   "image to use the same initial image."))
                 elif os.path.isfile(init_image):
                     file_entry.set_text(init_image)
                     initialImage_checkbox.set_active(True)
                 else:
-                    notes.append(_("The initial image is no longer available: {}").format(init_image))
+                    notes.append(_("Its initial image is no longer available: {}").format(init_image))
             refresh_controls()
+            return notes
 
-            if notes:
-                show_dialog("\n".join(notes), _("Settings loaded"), "logo", image_paths)
-
-        load_params_button = Gtk.Button.new_with_mnemonic(_("Load Settings from _Layer"))
-        load_params_button.set_tooltip_text(
-            _("Fill in the model, prompt, seed and steps used to generate the selected layer"))
-        load_params_button.connect("clicked", load_generation_params)
-        grid.attach(load_params_button, 3, 2, 1, 1)
+        generation_params = find_generation_params(image, layer)
         if generation_params:
-            load_params_button.show()
+            try:
+                notes = apply_generation_params(generation_params)
+            except Exception as e:  # a damaged record must not stop the dialog from opening
+                print(f"Could not apply the layer's generation settings: {e}")
+                notes = None
+            if notes is not None:
+                params_label = Gtk.Label(label=" ".join(
+                    [_("Settings loaded from the selected layer.")] + notes))
+                params_label.set_line_wrap(True)
+                params_label.set_xalign(0.0)
+                grid.attach(params_label, 0, 13, 4, 1)
+                params_label.show()
 
         # Wait for user to click
         dialog.show()
