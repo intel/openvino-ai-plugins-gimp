@@ -55,8 +55,8 @@ Install these text-to-image models from **Model Manager** or `python model_setup
 
 | Select in Model Manager | Model ID | Source download | Default size | Steps | Guidance |
 | --- | --- | --- | --- | --- | --- |
-| Qwen-Image [INT4] | `qwen_image` | [Qwen/Qwen-Image](https://huggingface.co/Qwen/Qwen-Image), about 58 GB | 1328 x 1328 | 50 | 4.0 |
-| Qwen-Image-2.1 [INT4] | `qwen_image_2_1` | [Qwen/Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1), about 33 GB | 1328 x 1328 | 40 | 1.0 |
+| Qwen-Image [INT4] | `qwen_image` | [Qwen/Qwen-Image](https://huggingface.co/Qwen/Qwen-Image), about 58 GB | 1024 x 1024 | 50 | 4.0 |
+| Qwen-Image-2.1 [INT4] | `qwen_image_2_1` | [Qwen/Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1), about 33 GB | 1024 x 1024 | 40 | 1.0 |
 | Z-Image-Turbo [FP16] | `z_image_turbo` | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), about 33 GB | 1024 x 1024 | 9 | 0.0 |
 
 If you already installed a Qwen FP16 export, select the **[INT4]** entry to install the new version alongside it. Your FP16 files are not overwritten. If a previous conversion failed, the installer reuses its saved source checkpoint.
@@ -71,7 +71,7 @@ Open **Image Generation** on a layer without a mask, select the installed model,
 
 For the FLUX text-to-image models, Qwen-Image, Qwen-Image-2.1 and Z-Image-Turbo, the dialog shows **Image Size** below the prompts. Set **Width** and **Height** from 256 to 2048 pixels, in steps of 16, then click **Load Models**. These models are compiled for one size at a time, so **Generate** stays unavailable after you change the size until the model is loaded again. Each model remembers the last size you loaded it with. Inpainting models, such as FLUX.1 Fill, use the size of the image you paint on, and other models use their fixed size.
 
-Generation time grows quickly with size. On an Intel® Arc™ Pro B65 with 32 GB, one Qwen-Image-2.1 step took 0.9 s at 1024×1024 and 8.1 s at 2048×2048. Its default is 1328×1328.
+Generation time grows quickly with size. On an Intel® Arc™ Pro B65 with 32 GB, one Qwen-Image-2.1 step took 0.9 s at 1024×1024 and 8.1 s at 2048×2048. Both Qwen models default to 1024×1024.
 
 The first load at a new size compiles the model for that size, which takes longer. The compiled result is kept in the model's `cache` folder, in a subfolder per size. Only the three most recently used sizes are kept, because each can take several gigabytes. For Qwen-Image-2.1, each size takes about 4 GB.
 
