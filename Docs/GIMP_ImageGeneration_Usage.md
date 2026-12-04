@@ -69,7 +69,7 @@ Open **Image Generation** on a layer without a mask, select the installed model,
 
 ### Choose the image size
 
-For the FLUX text-to-image models, Qwen-Image, Qwen-Image-2.1 and Z-Image-Turbo, the dialog shows **Image Size** below the prompts. Set the width and height from 256 to 2048 pixels, in steps of 16, then click **Load Models**. These models are compiled for one size at a time, so **Generate** stays unavailable after you change the size until the model is loaded again. Each model remembers the last size you loaded it with. Inpainting models, such as FLUX.1 Fill, use the size of the image you paint on, and other models use their fixed size.
+For the FLUX text-to-image models, Qwen-Image, Qwen-Image-2.1 and Z-Image-Turbo, the dialog shows **Image Size** below the prompts. Set **Width** and **Height** from 256 to 2048 pixels, in steps of 16, then click **Load Models**. These models are compiled for one size at a time, so **Generate** stays unavailable after you change the size until the model is loaded again. Each model remembers the last size you loaded it with. Inpainting models, such as FLUX.1 Fill, use the size of the image you paint on, and other models use their fixed size.
 
 Generation time grows quickly with size. On an Intel® Arc™ Pro B65 with 32 GB, one Qwen-Image-2.1 step took 0.9 s at 1024×1024 and 8.1 s at 2048×2048. Its default is 1328×1328.
 
