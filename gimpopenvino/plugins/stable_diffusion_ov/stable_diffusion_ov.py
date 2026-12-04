@@ -436,6 +436,7 @@ def run(procedure, run_mode, image, layer, config, data):
             size_spin.show()
         size_label.set_mnemonic_widget(width_spin)
         size_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        size_box.set_halign(Gtk.Align.CENTER)  # centred under the prompt box, which shares its column
         # "H" is taken by Help, so Height uses Alt+E.
         for text, size_spin in ((_("_Width"), width_spin), (_("H_eight"), height_spin)):
             part_label = Gtk.Label.new_with_mnemonic(text)
