@@ -1,4 +1,5 @@
 import io
+import os
 import json
 import socket
 import subprocess
@@ -146,9 +147,61 @@ class GenAIModelsTests(unittest.TestCase):
         self.pipe.generate.assert_not_called()
         engine("a tree", negative_prompt="fog")
         self.pipe.generate.assert_called_with("a tree", num_inference_steps=40, guidance_scale=1.0,
-                                              width=2048, height=2048)
+                                              width=1328, height=1328)
         engine("a tree", num_inference_steps=2, guidance_scale=4.0)
         self.assertEqual(self.pipe.generate.call_args.kwargs["negative_prompt"], " ")
+
+    def test_flux_qwen_and_z_image_sizes_are_configurable(self):
+        for name, family, kind in (
+            ("flux", "FluxPipeline", "text-to-image"), ("klein", "Flux2KleinPipeline", "text-to-image"),
+            ("qwen", "QwenImagePipeline", "text-to-image"), ("qwen21", "QwenImage21Pipeline", "text-to-image"),
+            ("zimage", "ZImagePipeline", "text-to-image"), ("fill", "FluxFillPipeline", "inpainting"),
+            ("sdxl", "StableDiffusionXLPipeline", "text-to-image"),
+        ):
+            with self.subTest(family=family):
+                snapshot(self.weights / name, family, True)
+                model = next(m for m in registry.discover(self.weights) if m.path.name == name)
+                spec = registry.installed_spec(model)
+                self.assertEqual(spec["kind"], kind)
+                expected = family.startswith(("Flux", "QwenImage", "ZImage")) and kind == "text-to-image"
+                self.assertEqual(spec["size_configurable"], expected)
+                self.assertEqual((spec["min_size"], spec["max_size"], spec["size_step"]), (256, 2048, 16))
+
+    def test_chosen_size_is_compiled_validated_and_cached_per_size(self):
+        model = registry.catalog_model(self.weights, "qwen_image_2_1")
+        snapshot(model.path, "QwenImage21Pipeline", True)
+        engine = GenAIEngine(model, ["CPU"] * 3, (1024, 768))
+        self.pipe.reshape.assert_called_with(1, 768, 1024, 1.0)
+        self.assertEqual(self.pipe.compile.call_args.kwargs["CACHE_DIR"], str(model.path / "cache" / "1024x768"))
+        engine("a tree")
+        self.assertEqual((self.pipe.generate.call_args.kwargs["width"],
+                          self.pipe.generate.call_args.kwargs["height"]), (1024, 768))
+        for size in ((1000, 768), (128, 128), (4096, 1024)):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "multiple of 16"):
+                GenAIEngine(model, ["CPU"] * 3, size)
+        sdxl = self.weights / "sdxl"
+        snapshot(sdxl, "StableDiffusionXLPipeline", True)
+        with self.assertRaisesRegex(ValueError, "cannot be changed"):
+            GenAIEngine(next(m for m in registry.discover(self.weights) if m.path == sdxl), ["CPU"] * 3, (512, 512))
+
+    def test_size_caches_keep_the_most_recent_sizes(self):
+        model = registry.catalog_model(self.weights, "z_image_turbo")
+        snapshot(model.path, "ZImagePipeline", True)
+        cache = model.path / "cache"
+        cache.mkdir()
+        (cache / "flat-layout.blob").write_bytes(b"old")
+        for i, size in enumerate(((512, 512), (768, 768), (1024, 1024), (1280, 1280))):
+            GenAIEngine(model, ["CPU"] * 3, size)
+            os.utime(cache / f"{size[0]}x{size[1]}", (1000 + i, 1000 + i))  # deterministic order
+        GenAIEngine(model, ["CPU"] * 3, (768, 768))  # reuse makes 768 the most recent again
+        self.assertEqual(sorted(d.name for d in cache.iterdir()), ["1024x1024", "1280x1280", "768x768"])
+        sdxl = self.weights / "sdxl"
+        snapshot(sdxl, "StableDiffusionXLPipeline", True)
+        (sdxl / "cache").mkdir()
+        (sdxl / "cache" / "kept.blob").write_bytes(b"fixed-size models keep the flat cache")
+        GenAIEngine(next(m for m in registry.discover(self.weights) if m.path == sdxl), ["CPU"] * 3)
+        self.assertEqual(self.pipe.compile.call_args.kwargs["CACHE_DIR"], str(sdxl / "cache"))
+        self.assertTrue((sdxl / "cache" / "kept.blob").exists())
 
     def test_z_image_turbo_is_unguided(self):
         model = registry.catalog_model(self.weights, "z_image_turbo")

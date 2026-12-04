@@ -316,7 +316,8 @@ def wait_for_model_load(dialog, progress_bar):
         progress_bar.set_fraction(0.0)
         progress_bar.hide()
 
-def async_load_models(python_path, server_path, model_name, supported_devices, device_power_mode, show_console, dialog):
+def async_load_models(python_path, server_path, model_name, supported_devices, device_power_mode, show_console, dialog,
+                      size=None):
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.connect((HOST, PORT))
@@ -332,8 +333,9 @@ def async_load_models(python_path, server_path, model_name, supported_devices, d
             s.bind((HOST, 65433))
             s.listen()
             s.settimeout(1.0)
+            size_args = [str(size[0]), str(size[1])] if size else []
             process = start_model_server([python_path, server_path, model_name,
-                                          str(supported_devices), device_power_mode],
+                                          str(supported_devices), device_power_mode, *size_args],
                                          "stable_diffusion_server.log",
                                          close_fds=True)
             while True:
@@ -499,6 +501,21 @@ def run(procedure, run_mode, image, layer, config, data):
         seed_label = Gtk.Label(label=seed_text)
 
 
+        # Output size, for models that can generate at any size (spec "size_configurable").
+        size_label = Gtk.Label.new_with_mnemonic(_("Image Si_ze"))
+        width_spin = Gtk.SpinButton.new_with_range(256, 2048, 16)
+        height_spin = Gtk.SpinButton.new_with_range(256, 2048, 16)
+        for size_spin in (width_spin, height_spin):
+            size_spin.set_numeric(True)
+            size_spin.set_snap_to_ticks(True)  # sizes must be multiples of the model's step
+            size_spin.show()
+        size_label.set_mnemonic_widget(width_spin)
+        size_times = Gtk.Label(label="\u00d7")
+        size_times.show()
+        size_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for widget in (width_spin, size_times, height_spin):
+            size_box.pack_start(widget, False, False, 0)
+
         adv_power_mode_label = Gtk.Label.new_with_mnemonic(_("_Power Mode"))
         adv_power_mode_combo = GimpUi.prop_string_combo_box_new(
             config, "power_mode", device_name_enum.get_tree_model(), 0, 1
@@ -526,11 +543,11 @@ def run(procedure, run_mode, image, layer, config, data):
         invisible_label7 = Gtk.Label.new_with_mnemonic(_("_"))
         invisible_label8 = Gtk.Label.new_with_mnemonic(_("_"))
 
-        grid.attach(invisible_label4,0, 3, 1, 1)
-        grid.attach(invisible_label5,0, 4, 1, 1)
-        grid.attach(invisible_label6,0, 5, 1, 1)
-        grid.attach(invisible_label7,0, 6, 1, 1)
-        grid.attach(invisible_label8,0, 7, 1, 1)
+        grid.attach(invisible_label4,0, 4, 1, 1)
+        grid.attach(invisible_label5,0, 5, 1, 1)
+        grid.attach(invisible_label6,0, 6, 1, 1)
+        grid.attach(invisible_label7,0, 7, 1, 1)
+        grid.attach(invisible_label8,0, 8, 1, 1)
 
         invisible_label4.show()
         invisible_label5.show()
@@ -608,10 +625,10 @@ def run(procedure, run_mode, image, layer, config, data):
 
 
         grid.attach(initialImage_checkbox, 3, 1, 1, 1)
-        grid.attach(file_chooser_button, 0, 8, 1, 1)
-        grid.attach(file_entry, 1, 8, 1, 1)
-        grid.attach(strength_label, 0, 9, 1, 1)
-        grid.attach(spin, 1, 9, 1, 1)
+        grid.attach(file_chooser_button, 0, 9, 1, 1)
+        grid.attach(file_entry, 1, 9, 1, 1)
+        grid.attach(strength_label, 0, 10, 1, 1)
+        grid.attach(spin, 1, 10, 1, 1)
 
 
         # status label
@@ -635,7 +652,9 @@ def run(procedure, run_mode, image, layer, config, data):
         advanced_rows = ((num_images_label, num_images_spin), (steps_label, steps_spin),
                          (gscale_label, gscale_spin), (seed_label, seed),
                          (adv_power_mode_label, adv_power_mode_combo))
-        for row, (title, control) in enumerate(advanced_rows, start=3):
+        grid.attach(size_label, 0, 3, 1, 1)
+        grid.attach(size_box, 1, 3, 1, 1)
+        for row, (title, control) in enumerate(advanced_rows, start=4):
             grid.attach(title, 0, row, 1, 1)
             grid.attach(control, 1, row, 1, 1)
 
@@ -653,6 +672,16 @@ def run(procedure, run_mode, image, layer, config, data):
             choice = (config.get_property("power_mode") or "").lower()
             return choice if adv_checkbox.get_active() and choice in spec["power_modes"] else "best performance"
 
+        def chosen_size(spec):
+            if not spec.get("size_configurable"):
+                return None
+            return (int(width_spin.get_value()), int(height_spin.get_value()))
+
+        def load_profile(key, spec):
+            # What the server must have loaded for Generate: model, power mode and, for
+            # size-configurable models, the size it was compiled for.
+            return (key, power_mode(spec), *(chosen_size(spec) or ()))
+
         def refresh_controls(*_args):
             nonlocal selected
             key = config.get_property("model_name")
@@ -669,6 +698,12 @@ def run(procedure, run_mode, image, layer, config, data):
                 gscale_spin.set_range(0, spec["max_guidance"])
                 gscale_spin.set_value(saved.get("guidance", spec["guidance"]))
                 selected = key
+                if spec.get("size_configurable"):
+                    step = spec["size_step"]
+                    for size_spin, name in ((width_spin, "width"), (height_spin, "height")):
+                        size_spin.set_range(spec["min_size"], spec["max_size"])
+                        size_spin.set_increments(step, step * 4)
+                        size_spin.set_value(saved.get(name, spec[name]))
                 initialImage_checkbox.set_active(spec["kind"] == "controlnet")
             for idx, (title, control) in enumerate(advanced_rows):
                 visible = advanced and (idx != 4 or len(spec["power_modes"]) > 1)
@@ -678,6 +713,8 @@ def run(procedure, run_mode, image, layer, config, data):
                 spacer.set_visible(not advanced)
             negative_prompt_label.set_visible(spec["negative_prompt"])
             negative_prompt_text.set_visible(spec["negative_prompt"])
+            size_label.set_visible(bool(spec.get("size_configurable")))
+            size_box.set_visible(bool(spec.get("size_configurable")))
             initialImage_checkbox.set_visible(n_layers != 2 and spec.get("initial_image", False))
             initialImage_checkbox.set_sensitive(n_layers == 1 and spec["kind"] != "controlnet")
             use_image = initialImage_checkbox.get_active() and spec.get("initial_image", False)
@@ -685,7 +722,8 @@ def run(procedure, run_mode, image, layer, config, data):
             file_entry.set_visible(use_image)
             strength_label.set_visible(use_image or (advanced and spec["kind"] == "inpainting"))
             spin.set_visible(strength_label.get_visible())
-            run_button.set_sensitive(not busy and loaded == (key, power_mode(spec)))
+            # A new size needs Load Models again: the model is compiled for one size.
+            run_button.set_sensitive(not busy and loaded == load_profile(key, spec))
 
         def populate_model_combo(installed_models):
             nonlocal model_combo
@@ -732,6 +770,8 @@ def run(procedure, run_mode, image, layer, config, data):
         adv_checkbox.connect("toggled", refresh_controls)
         initialImage_checkbox.connect("toggled", refresh_controls)
         adv_power_mode_combo.connect("changed", refresh_controls)
+        width_spin.connect("value-changed", refresh_controls)
+        height_spin.connect("value-changed", refresh_controls)
 
         # Fill the dialog from the settings recorded on the selected layer, if it has any.
         # With no image, no selected layer, or a layer without settings, keep the cached settings.
@@ -746,6 +786,10 @@ def run(procedure, run_mode, image, layer, config, data):
                                "(inpainting models need a layer with a mask).").format(model_id))
             refresh_controls()  # applies model defaults first; recorded values override them below
 
+            if specs.get(model_id, {}).get("size_configurable"):
+                if params.get("src_width") and params.get("src_height"):
+                    width_spin.set_value(int(params["src_width"]))
+                    height_spin.set_value(int(params["src_height"]))
             if params.get("num_infer_steps") is not None:
                 steps_spin.set_value(int(params["num_infer_steps"]))
             if params.get("guidance_scale") is not None:
@@ -823,7 +867,7 @@ def run(procedure, run_mode, image, layer, config, data):
                 sd_option_cache.set("advanced_setting", str(advanced))
                 sd_option_cache.set("power_mode", power_mode(spec))
                 if adv_checkbox.get_active():
-                    settings[selected] = {"steps": steps, "guidance": guidance}
+                    settings[selected] = dict(settings.get(selected, {}), steps=steps, guidance=guidance)
                     sd_option_cache.set("model_settings", settings)
                     sd_option_cache.set("num_images", config.get_property("num_images"))
                     
@@ -881,6 +925,7 @@ def run(procedure, run_mode, image, layer, config, data):
                 model_name = config.get_property("model_name")
 
                 device_power_mode = power_mode(specs[model_name])
+                load_size = chosen_size(specs[model_name])
 
                 server = "stable_diffusion_ov_server.py"
                 server_path = os.path.join(
@@ -890,7 +935,7 @@ def run(procedure, run_mode, image, layer, config, data):
                     "tools", 
                     server)
 
-                run_load_model_thread = threading.Thread(target=async_load_models, args=(python_path, server_path, model_name, str(supported_devices), device_power_mode, show_console_checkbox.get_active(), dialog))
+                run_load_model_thread = threading.Thread(target=async_load_models, args=(python_path, server_path, model_name, str(supported_devices), device_power_mode, show_console_checkbox.get_active(), dialog, load_size))
                 run_load_model_thread.start()
 
                 continue
@@ -908,10 +953,15 @@ def run(procedure, run_mode, image, layer, config, data):
                 spinner.stop()
                 spinner.hide()
                 sd_run_label.hide()
-                loaded = (model_name, device_power_mode) if response == SDDialogResponse.LoadModelComplete else None
+                loaded = ((model_name, device_power_mode, *(load_size or ()))
+                          if response == SDDialogResponse.LoadModelComplete else None)
                 sd_option_cache.set("loaded_profile", loaded)
                 if loaded:
                     sd_option_cache.set("model_name", model_name)
+                    if load_size:  # remember the size per model
+                        settings[model_name] = dict(settings.get(model_name, {}),
+                                                    width=load_size[0], height=load_size[1])
+                        sd_option_cache.set("model_settings", settings)
                 else:
                     if sys.platform == "win32" and not show_server_console():
                         details = _("See {} for details.").format(server_log_path("stable_diffusion_server.log"))

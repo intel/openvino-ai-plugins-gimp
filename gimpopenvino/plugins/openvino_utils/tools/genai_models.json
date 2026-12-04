@@ -75,7 +75,7 @@
     "path": "qwen-image-2.1-ov-int4",
     "weight_format": "int4",
     "exclude": ["assets/*"],
-    "defaults": {"width": 2048, "height": 2048, "steps": 40, "min_steps": 2, "guidance": 1.0, "default_negative_prompt": " "}
+    "defaults": {"width": 1328, "height": 1328, "steps": 40, "min_steps": 2, "guidance": 1.0, "default_negative_prompt": " "}
   },
   "z_image_turbo": {
     "name": "Z-Image-Turbo [FP16]",
