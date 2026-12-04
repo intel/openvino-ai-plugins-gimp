@@ -454,6 +454,25 @@ def run(procedure, run_mode, image, layer, config, data):
         dialog.get_content_area().add(vbox)
         vbox.show()
 
+        # GTK grows the window when options appear but never shrinks it when they are hidden.
+        # Ask for the smallest size once layout has settled; GTK keeps it large enough to show
+        # everything that is visible.
+        fit_pending = False
+
+        def fit_to_contents():
+            nonlocal fit_pending
+            if fit_pending:
+                return
+            fit_pending = True
+
+            def shrink():
+                nonlocal fit_pending
+                fit_pending = False
+                dialog.resize(1, 1)
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(shrink)
+
         # Create grid to set all the properties inside.
         grid = Gtk.Grid()
         grid.set_column_homogeneous(False)
@@ -522,23 +541,6 @@ def run(procedure, run_mode, image, layer, config, data):
         show_console_checkbox.set_active(True) #if sd_option_cache.get("show_console") == "True" else show_console_checkbox.set_active(False)             
         #grid.attach(show_console_checkbox, 3, 1, 1, 1)
 
-        invisible_label4 = Gtk.Label.new_with_mnemonic(_("_"))
-        invisible_label5 = Gtk.Label.new_with_mnemonic(_("_"))
-        invisible_label6 = Gtk.Label.new_with_mnemonic(_("_"))
-        invisible_label7 = Gtk.Label.new_with_mnemonic(_("_"))
-        invisible_label8 = Gtk.Label.new_with_mnemonic(_("_"))
-
-        grid.attach(invisible_label4,0, 3, 1, 1)
-        grid.attach(invisible_label5,0, 4, 1, 1)
-        grid.attach(invisible_label6,0, 5, 1, 1)
-        grid.attach(invisible_label7,0, 6, 1, 1)
-        grid.attach(invisible_label8,0, 7, 1, 1)
-
-        invisible_label4.show()
-        invisible_label5.show()
-        invisible_label6.show()
-        invisible_label7.show()
-        invisible_label8.show()
 
         # Prompt text
         prompt_text = Gtk.Entry.new()
@@ -655,8 +657,10 @@ def run(procedure, run_mode, image, layer, config, data):
             choice = (config.get_property("power_mode") or "").lower()
             return choice if adv_checkbox.get_active() and choice in spec["power_modes"] else "best performance"
 
+        shown_options = None
+
         def refresh_controls(*_args):
-            nonlocal selected
+            nonlocal selected, shown_options
             key = config.get_property("model_name")
             spec = specs.get(key)
             load_model_button.set_sensitive(bool(spec) and not busy)
@@ -676,8 +680,6 @@ def run(procedure, run_mode, image, layer, config, data):
                 visible = advanced and (idx != 4 or len(spec["power_modes"]) > 1)
                 title.set_visible(visible)
                 control.set_visible(visible)
-            for spacer in (invisible_label4, invisible_label5, invisible_label6, invisible_label7, invisible_label8):
-                spacer.set_visible(not advanced)
             negative_prompt_label.set_visible(spec["negative_prompt"])
             negative_prompt_text.set_visible(spec["negative_prompt"])
             initialImage_checkbox.set_visible(n_layers != 2 and spec.get("initial_image", False))
@@ -688,6 +690,15 @@ def run(procedure, run_mode, image, layer, config, data):
             strength_label.set_visible(use_image or (advanced and spec["kind"] == "inpainting"))
             spin.set_visible(strength_label.get_visible())
             run_button.set_sensitive(not busy and loaded == (key, power_mode(spec)))
+
+            # Only resize when options were shown or hidden, so a size the user chose is kept
+            # while they change other settings.
+            now_shown = tuple(w.get_visible() for w in (
+                *(w for row in advanced_rows for w in row), negative_prompt_text,
+                initialImage_checkbox, file_entry, spin))
+            if now_shown != shown_options:
+                shown_options = now_shown
+                fit_to_contents()
 
         def populate_model_combo(installed_models):
             nonlocal model_combo
@@ -824,6 +835,7 @@ def run(procedure, run_mode, image, layer, config, data):
                 response = dialog.run()
             else:
                 response = wait_for_model_load(dialog, progress_bar)
+                fit_to_contents()  # the progress bar is hidden again
 
             if response == Gtk.ResponseType.OK:
                 busy = True
@@ -928,6 +940,7 @@ def run(procedure, run_mode, image, layer, config, data):
                 spinner.stop()
                 spinner.hide()
                 sd_run_label.hide()
+                fit_to_contents()  # the status row is gone
                 loaded = (model_name, device_power_mode) if response == SDDialogResponse.LoadModelComplete else None
                 sd_option_cache.set("loaded_profile", loaded)
                 if loaded:
@@ -947,6 +960,7 @@ def run(procedure, run_mode, image, layer, config, data):
                 spinner.stop()
                 spinner.hide()
                 sd_run_label.hide()
+                fit_to_contents()  # the status row is gone
                 error = model_list_result.get("error")
                 if error is not None:
                     print(f"Could not load the model list: {error}", file=sys.stderr)
