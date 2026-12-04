@@ -331,6 +331,20 @@ class GenAIModelsTests(unittest.TestCase):
     def unsupported():
         raise RuntimeError("Unsupported pipeline")
 
+    def test_flux_2_klein_offers_npu_power_modes(self):
+        model = registry.catalog_model(self.weights, "flux_2_klein_4b")
+        self.assertEqual(model.profiles(["CPU", "GPU", "NPU"], "4000"), {
+            "best performance": ["GPU"] * 3,
+            "balanced": ["GPU", "NPU", "GPU"],
+            "best power efficiency": ["NPU", "NPU", "GPU"],
+        })
+        self.assertEqual(list(model.profiles(["CPU", "GPU", "NPU"], "5000")),
+                         ["best performance", "balanced", "best power efficiency"])
+        # Meteor Lake's NPU is excluded, and the NPU modes need a GPU for the other parts.
+        self.assertEqual(list(model.profiles(["CPU", "GPU", "NPU"], "3720")), ["best performance"])
+        self.assertEqual(list(model.profiles(["CPU", "NPU"], "4000")), ["best performance"])
+        self.assertEqual(list(model.profiles(["CPU", "GPU"], "0000")), ["best performance"])
+
     def test_existing_power_profile_never_selects_an_unavailable_device(self):
         model = registry.catalog_model(self.weights, "sdxl_turbo_square")
         model.path.mkdir(parents=True)

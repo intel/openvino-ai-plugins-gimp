@@ -87,6 +87,8 @@
   "name": "FLUX.2 Klein 4B [FP16]",
   "repo": "black-forest-labs/FLUX.2-klein-4B",
   "exclude": ["flux-2-klein-4b.safetensors", "*.jpg"],
+  "split_devices": true,
+  "exclude_npu": ["3720"],
   "defaults": {
     "width": 512,
     "height": 512,
