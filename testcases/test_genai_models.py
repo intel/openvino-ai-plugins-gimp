@@ -97,7 +97,7 @@ class GenAIModelsTests(unittest.TestCase):
         engine = GenAIEngine(model, ["CPU"] * 3)
         engine("a tree")
         self.pipe.generate.assert_called_with("a tree", negative_prompt=" ", num_inference_steps=50,
-                                              guidance_scale=4.0, width=1328, height=1328)
+                                              guidance_scale=4.0, width=1024, height=1024)
         engine("a tree", negative_prompt="fog")
         self.assertEqual(self.pipe.generate.call_args.kwargs["negative_prompt"], "fog")
         engine("a tree", guidance_scale=1.0)
@@ -147,7 +147,7 @@ class GenAIModelsTests(unittest.TestCase):
         self.pipe.generate.assert_not_called()
         engine("a tree", negative_prompt="fog")
         self.pipe.generate.assert_called_with("a tree", num_inference_steps=40, guidance_scale=1.0,
-                                              width=1328, height=1328)
+                                              width=1024, height=1024)
         engine("a tree", num_inference_steps=2, guidance_scale=4.0)
         self.assertEqual(self.pipe.generate.call_args.kwargs["negative_prompt"], " ")
 
