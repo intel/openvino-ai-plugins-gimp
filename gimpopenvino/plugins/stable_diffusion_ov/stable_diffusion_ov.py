@@ -12,7 +12,8 @@ import gi
 gi.require_version("Gimp", "3.0")
 gi.require_version("GimpUi", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gimp, GimpUi, GObject, GLib, Gio, Gtk
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gimp, GimpUi, GObject, GLib, Gio, Gtk, Gdk
 import gettext
 import subprocess
 import json
@@ -492,6 +493,7 @@ def run(procedure, run_mode, image, layer, config, data):
         prompt_text.set_width_chars(60)
 
         prompt_text.set_buffer(Gtk.EntryBuffer.new(sd_option_cache.get("prompt"), -1))
+        add_text_editor_on_double_click(prompt_text, _("Edit Prompt"), dialog)
         prompt_text.show()
 
         prompt_text_label = _("Enter text to generate image")
@@ -511,6 +513,7 @@ def run(procedure, run_mode, image, layer, config, data):
         grid.attach(negative_prompt_text, 1, 2, 1, 1)
         negative_prompt_text.set_width_chars(60)
         negative_prompt_text.set_buffer(Gtk.EntryBuffer.new(sd_option_cache.get("negative_prompt"), -1))
+        add_text_editor_on_double_click(negative_prompt_text, _("Edit Negative Prompt"), dialog)
         negative_prompt_text.show()
 
 
@@ -867,6 +870,75 @@ def run(procedure, run_mode, image, layer, config, data):
                 return procedure.new_return_values(
                     Gimp.PDBStatusType.CANCEL, GLib.Error()
                 )
+
+
+def edit_text_in_window(parent, title, text):
+    """Edit text in a larger, resizable window. Returns the edited text, or None if cancelled."""
+    use_header_bar = Gtk.Settings.get_default().get_property("gtk-dialogs-use-header")
+    editor = GimpUi.Dialog(use_header_bar=use_header_bar, title=title, transient_for=parent, modal=True)
+    editor.add_button(_("_Cancel"), Gtk.ResponseType.CANCEL)
+    editor.add_button(_("_OK"), Gtk.ResponseType.OK)
+    editor.set_default_size(640, 320)
+
+    view = Gtk.TextView()
+    view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+    for side in ("left", "right", "top", "bottom"):
+        getattr(view, f"set_{side}_margin")(6)
+    text_buffer = view.get_buffer()
+    text_buffer.set_text(text)
+    text_buffer.place_cursor(text_buffer.get_end_iter())
+
+    def on_key(_widget, event):
+        # Enter starts a new line, as in any text editor; Ctrl+Enter accepts the text.
+        if (event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)
+                and event.state & Gdk.ModifierType.CONTROL_MASK):
+            editor.response(Gtk.ResponseType.OK)
+            return True
+        return False
+
+    view.connect("key-press-event", on_key)
+    scrolled = Gtk.ScrolledWindow()
+    scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scrolled.set_shadow_type(Gtk.ShadowType.IN)
+    scrolled.set_hexpand(True)
+    scrolled.set_vexpand(True)
+    scrolled.add(view)
+    hint = Gtk.Label(label=_("Ctrl+Enter to accept, Esc to cancel"))
+    hint.set_xalign(0.0)
+    hint.get_style_context().add_class("dim-label")
+    content = editor.get_content_area()
+    content.set_spacing(6)
+    content.set_border_width(10)
+    content.pack_start(scrolled, True, True, 0)
+    content.pack_start(hint, False, False, 0)
+    editor.show_all()
+    view.grab_focus()
+
+    response = editor.run()
+    edited = text_buffer.get_text(text_buffer.get_start_iter(), text_buffer.get_end_iter(), False)
+    editor.destroy()
+    return edited if response == Gtk.ResponseType.OK else None
+
+
+def add_text_editor_on_double_click(entry, title, parent):
+    """Open a larger editor for a one-line entry when it is double-clicked."""
+    entry.set_tooltip_text(_("Double-click to edit in a larger window"))
+    double_click = getattr(Gdk.EventType, "DOUBLE_BUTTON_PRESS", None) or Gdk.EventType._2BUTTON_PRESS
+
+    def open_editor():
+        edited = edit_text_in_window(parent, title, entry.get_text())
+        if edited is not None:
+            entry.set_text(edited)
+        return GLib.SOURCE_REMOVE
+
+    def on_press(_widget, event):
+        if event.type == double_click and event.button == 1:
+            # Open once this click has been handled, so the entry is not left mid-selection.
+            GLib.idle_add(open_editor)
+            return True  # instead of selecting the clicked word
+        return False
+
+    entry.connect("button-press-event", on_press)
 
 
 class StableDiffusion(Gimp.PlugIn):
