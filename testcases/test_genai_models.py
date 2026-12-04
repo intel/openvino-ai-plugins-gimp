@@ -22,7 +22,7 @@ from gimpopenvino.plugins.openvino_utils.tools.model_manager import ModelManager
 from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov.stable_diffusion_engine_genai import GenAIEngine
 
 
-def snapshot(path, family, exported):
+def snapshot(path, family, exported, vae_config=None):
     path.mkdir(parents=True, exist_ok=True)
     (path / "model_index.json").write_text(json.dumps({"_class_name": family}))
     if exported:
@@ -30,6 +30,13 @@ def snapshot(path, family, exported):
         component.mkdir()
         (component / "openvino_model.xml").touch()
         (component / "openvino_model.bin").touch()
+        if vae_config is not None:
+            (component / "config.json").write_text(json.dumps(vae_config))
+
+
+QWEN_IMAGE_VAE = {"temperal_downsample": [False, True, True]}
+QWEN_IMAGE_21_VAE = {"temperal_downsample": [False, True, True, True]}
+KL_VAE = {"block_out_channels": [128, 256, 512, 512]}
 
 
 class GenAIModelsTests(unittest.TestCase):
@@ -152,20 +159,34 @@ class GenAIModelsTests(unittest.TestCase):
         self.assertEqual(self.pipe.generate.call_args.kwargs["negative_prompt"], " ")
 
     def test_flux_qwen_and_z_image_sizes_are_configurable(self):
-        for name, family, kind in (
-            ("flux", "FluxPipeline", "text-to-image"), ("klein", "Flux2KleinPipeline", "text-to-image"),
-            ("qwen", "QwenImagePipeline", "text-to-image"), ("qwen21", "QwenImage21Pipeline", "text-to-image"),
-            ("zimage", "ZImagePipeline", "text-to-image"), ("fill", "FluxFillPipeline", "inpainting"),
-            ("sdxl", "StableDiffusionXLPipeline", "text-to-image"),
+        # Steps follow GenAI's check_image_size: Flux/Qwen need vae_scale_factor * 2, Z-Image
+        # vae_scale_factor; the plug-in never goes below 16.
+        for name, family, kind, vae, step in (
+            ("flux", "FluxPipeline", "text-to-image", KL_VAE, 16),
+            ("klein", "Flux2KleinPipeline", "text-to-image", KL_VAE, 16),
+            ("qwen", "QwenImagePipeline", "text-to-image", QWEN_IMAGE_VAE, 16),
+            ("qwen21", "QwenImage21Pipeline", "text-to-image", QWEN_IMAGE_21_VAE, 32),
+            ("zimage", "ZImagePipeline", "text-to-image", KL_VAE, 16),
+            ("fill", "FluxFillPipeline", "inpainting", KL_VAE, 16),
+            ("sdxl", "StableDiffusionXLPipeline", "text-to-image", KL_VAE, 16),
         ):
             with self.subTest(family=family):
-                snapshot(self.weights / name, family, True)
+                snapshot(self.weights / name, family, True, vae)
                 model = next(m for m in registry.discover(self.weights) if m.path.name == name)
                 spec = registry.installed_spec(model)
                 self.assertEqual(spec["kind"], kind)
                 expected = family.startswith(("Flux", "QwenImage", "ZImage")) and kind == "text-to-image"
                 self.assertEqual(spec["size_configurable"], expected)
-                self.assertEqual((spec["min_size"], spec["max_size"], spec["size_step"]), (256, 2048, 16))
+                self.assertEqual((spec["min_size"], spec["max_size"], spec["size_step"]), (256, 2048, step))
+
+    def test_qwen_image_2_1_sizes_must_be_multiples_of_32(self):
+        model = registry.catalog_model(self.weights, "qwen_image_2_1")
+        snapshot(model.path, "QwenImage21Pipeline", True, QWEN_IMAGE_21_VAE)
+        GenAIEngine(model, ["CPU"] * 3, (1024, 768))
+        self.pipe.reshape.assert_called_with(1, 768, 1024, 1.0)
+        for size in ((1040, 768), (1024, 784)):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "multiple of 32"):
+                GenAIEngine(model, ["CPU"] * 3, size)
 
     def test_chosen_size_is_compiled_validated_and_cached_per_size(self):
         model = registry.catalog_model(self.weights, "qwen_image_2_1")
