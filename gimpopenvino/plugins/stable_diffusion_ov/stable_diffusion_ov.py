@@ -712,7 +712,8 @@ def run(procedure, run_mode, image, layer, config, data):
                     for size_spin, name in ((width_spin, "width"), (height_spin, "height")):
                         size_spin.set_range(spec["min_size"], spec["max_size"])
                         size_spin.set_increments(step, step * 4)
-                        size_spin.set_value(saved.get(name, spec[name]))
+                        # Saved sizes may predate a stricter step, so round to the model's step.
+                        size_spin.set_value(round(saved.get(name, spec[name]) / step) * step)
                 initialImage_checkbox.set_active(spec["kind"] == "controlnet")
             for idx, (title, control) in enumerate(advanced_rows):
                 visible = advanced and (idx != 4 or len(spec["power_modes"]) > 1)

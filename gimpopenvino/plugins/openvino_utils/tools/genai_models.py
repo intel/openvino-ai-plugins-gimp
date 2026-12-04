@@ -4,6 +4,7 @@ from functools import lru_cache
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -12,7 +13,8 @@ with Path(__file__).with_name("genai_models.json").open(encoding="utf-8") as f:
     CATALOG = json.load(f)
 
 # Text-to-image pipelines that can generate at any size within these limits. Width and height
-# must be multiples of 16 for all of them. Catalog "defaults" can override the limits.
+# must be multiples of SIZE_STEP and of the pipeline's own requirement (see size_multiple).
+# Catalog "defaults" can override the limits.
 SIZE_CONFIGURABLE_FAMILIES = ("Flux", "QwenImage", "ZImage")
 MIN_SIZE, MAX_SIZE, SIZE_STEP = 256, 2048, 16
 
@@ -27,12 +29,23 @@ class Model:
     def entry(self):
         return CATALOG.get(self.id, {})
 
+    def supports_npu(self, npu_arch):
+        """Whether this model may run on an NPU of this architecture ("4000", "5000", ...)."""
+        if npu_arch in ("0000", "3700", *self.entry.get("exclude_npu", [])):
+            return False
+        minimum = self.entry.get("min_npu")
+        if minimum is None:
+            return True
+        try:
+            return int(npu_arch, 16) >= int(minimum, 16)
+        except (TypeError, ValueError):
+            return False
+
     def profiles(self, devices, npu_arch):
         gpus = sorted(d for d in devices if d == "GPU" or d.startswith("GPU."))
         fast = gpus[-1] if gpus else "CPU"
         modes = {"best performance": [fast] * 3}
-        if (self.entry.get("split_devices") and gpus and "NPU" in devices
-                and npu_arch not in ("0000", "3700", *self.entry.get("exclude_npu", []))):
+        if self.entry.get("split_devices") and gpus and "NPU" in devices and self.supports_npu(npu_arch):
             modes["balanced"] = [fast, "NPU", fast]
             modes["best power efficiency"] = ["NPU", "NPU", "GPU.0" if "GPU.0" in gpus else gpus[0]]
         config_path = self.path / "config.json"
@@ -112,6 +125,28 @@ def pipeline_kind(path, entry):
     return family, kind
 
 
+def vae_scale_factor(path):
+    """The VAE downscale factor, computed as OpenVINO GenAI does from the exported VAE config."""
+    for component in ("vae_decoder", "vae_encoder"):
+        config_path = path / component / "config.json"
+        if config_path.is_file():
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            if config.get("temperal_downsample"):  # Qwen-Image VAEs (sic, as in diffusers)
+                return 2 ** len(config["temperal_downsample"])
+            if config.get("block_out_channels"):
+                return 2 ** (len(config["block_out_channels"]) - 1)
+    return 8
+
+
+def size_multiple(path, family):
+    """The value width and height must be multiples of, per GenAI's check_image_size:
+    (height % multiple_of == 0 || height < 0) && (width % multiple_of == 0 || width < 0)."""
+    scale = vae_scale_factor(path)
+    # Flux and Qwen-Image pack 2x2 latent patches; Z-Image does not.
+    multiple_of = scale * 2 if family.startswith(("Flux", "QwenImage")) else scale
+    return math.lcm(SIZE_STEP, multiple_of)
+
+
 def open_pipeline(model):
     import openvino_genai
 
@@ -120,13 +155,15 @@ def open_pipeline(model):
                else openvino_genai.Text2ImagePipeline)
     pipe = factory(str(model.path))
     config = pipe.get_generation_config()
+    size_configurable = kind == "text-to-image" and family.startswith(SIZE_CONFIGURABLE_FAMILIES)
     spec = {
         "kind": kind, "width": config.width, "height": config.height,
         "steps": config.num_inference_steps, "guidance": config.guidance_scale,
         "max_guidance": max(20.0, config.guidance_scale),
         "negative_prompt": not family.startswith(("Flux", "LatentConsistencyModel")),
-        "size_configurable": kind == "text-to-image" and family.startswith(SIZE_CONFIGURABLE_FAMILIES),
-        "min_size": MIN_SIZE, "max_size": MAX_SIZE, "size_step": SIZE_STEP,
+        "size_configurable": size_configurable,
+        "min_size": MIN_SIZE, "max_size": MAX_SIZE,
+        "size_step": size_multiple(model.path, family) if size_configurable else SIZE_STEP,
     }
     spec.update(model.entry.get("defaults", {}))
     return pipe, spec
