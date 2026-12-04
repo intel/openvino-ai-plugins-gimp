@@ -31,7 +31,7 @@ PORT = 65432  # The port used by the server
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","openvino_utils")])
 from plugin_utils import *
 from model_management_window import (ModelManagementWindow, ensure_model_management_server,
-                                     fetch_model_details)
+                                     fetch_model_details, model_management_server_running)
 from tools.tools_utils import (base_model_dir, config_path_dir, SDOptionCache, start_model_server,
     server_log_path, show_server_console)
 
@@ -93,6 +93,35 @@ def read_generation_params(drawable):
     except Exception as e:
         print(f"Could not read generation settings: {e}")
         return None
+
+
+# Set once the dialog has loaded its model list in this GIMP session. Each dialog runs in a
+# new plug-in process, so this is kept in GIMP as a global parasite. It is not persistent,
+# so GIMP forgets it on exit.
+SESSION_PARASITE = "openvino-sd-session"
+
+# Length of the fade from the first-open logo to the form, in milliseconds.
+FADE_MS = 300
+# On later opens the model server is already running and returns the model list in
+# milliseconds. Wait this long for it before showing the dialog, so the form is drawn once
+# in its final state; if the list takes longer, show the logo as on the first open.
+LATER_OPEN_WAIT_S = 0.5
+
+
+def opened_earlier_this_session():
+    try:
+        return Gimp.get_parasite(SESSION_PARASITE) is not None
+    except Exception as e:
+        print(f"Could not check the session marker: {e}")
+        # Without the marker, a running model server means the dialog was used before.
+        return model_management_server_running()
+
+
+def mark_opened_this_session():
+    try:
+        Gimp.attach_parasite(Gimp.Parasite.new(SESSION_PARASITE, 0, [1]))
+    except Exception as e:
+        print(f"Could not set the session marker: {e}")
 
 
 def find_generation_params(image, drawables):
@@ -442,8 +471,8 @@ def run(procedure, run_mode, image, layer, config, data):
         title_bar_label = _("Image Generation") + " : " + plugin_version
 
         dialog = GimpUi.Dialog(use_header_bar=use_header_bar, title=title_bar_label)
-        dialog.add_button("_Help", Gtk.ResponseType.HELP)
-        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        help_button = dialog.add_button("_Help", Gtk.ResponseType.HELP)
+        cancel_button = dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
         load_model_button = dialog.add_button("_Load Models", Gtk.ResponseType.APPLY)
         run_button = dialog.add_button("_Generate", Gtk.ResponseType.OK)
         run_button.set_sensitive(False)
@@ -473,13 +502,23 @@ def run(procedure, run_mode, image, layer, config, data):
 
             GLib.idle_add(shrink)
 
+        # The form is a page in a stack so the first-open logo can cross-fade into it. The
+        # stack is as large as its largest page, so the window opens at the form's size and
+        # does not jump when the pages swap.
+        form_stack = Gtk.Stack()
+        form_stack.set_homogeneous(True)
+        form_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        form_stack.set_transition_duration(FADE_MS)
+        vbox.add(form_stack)
+        form_stack.show()
+
         # Create grid to set all the properties inside.
         grid = Gtk.Grid()
         grid.set_column_homogeneous(False)
         grid.set_border_width(10)
         grid.set_column_spacing(10)
         grid.set_row_spacing(10)
-        vbox.add(grid)
+        form_stack.add_named(grid, "form")
         grid.show()
 
         # Model Name parameter
@@ -806,8 +845,54 @@ def run(procedure, run_mode, image, layer, config, data):
             grid.attach(params_label, 0, 13, 4, 1)
             params_label.show()
 
-        # Wait for user to click
-        dialog.show()
+        # The first time in a GIMP session the model server has to start, which takes a few
+        # seconds. Show only the logo until the model list is ready, instead of a form filled
+        # with the last session's settings. Later opens build the form before the dialog
+        # appears (see LATER_OPEN_WAIT_S).
+        action_buttons = (help_button, cancel_button, load_model_button, run_button)
+        splash = None
+
+        def show_splash():
+            nonlocal splash
+            splash = Gtk.Image.new_from_file(image_paths["logo"])
+            form_stack.add_named(splash, "splash")
+            splash.show()
+            form_stack.set_visible_child_full("splash", Gtk.StackTransitionType.NONE)
+            # Transparent rather than hidden, so the button row keeps its space and the
+            # window does not change size when the buttons appear.
+            for button in action_buttons:
+                button.set_opacity(0.0)
+            help_button.set_sensitive(False)
+            cancel_button.set_sensitive(False)
+
+        def fade_in(widgets):
+            start = GLib.get_monotonic_time()
+
+            def step():
+                t = min(1.0, (GLib.get_monotonic_time() - start) / (FADE_MS * 1000))
+                eased = 1 - (1 - t) ** 3  # ease out, like the stack's cross-fade
+                for widget in widgets:
+                    widget.set_opacity(eased)
+                return GLib.SOURCE_CONTINUE if t < 1.0 else GLib.SOURCE_REMOVE
+
+            GLib.timeout_add(16, step)
+
+        def reveal_form():
+            nonlocal splash
+            if splash is None:
+                return
+            logo_page, splash = splash, None
+            help_button.set_sensitive(True)
+            cancel_button.set_sensitive(True)
+            form_stack.set_visible_child_name("form")  # cross-fades from the logo
+            fade_in(action_buttons)
+
+            def drop_logo_page():
+                logo_page.destroy()
+                return GLib.SOURCE_REMOVE
+
+            GLib.timeout_add(FADE_MS + 100, drop_logo_page)
+            fit_to_contents()
 
         import threading
         run_inference_thread = None
@@ -824,11 +909,49 @@ def run(procedure, run_mode, image, layer, config, data):
                 model_list_result["error"] = e
             GLib.idle_add(dialog.response, SDDialogResponse.ModelListReady)
 
-        sd_run_label.set_label(_("Loading models..."))
-        sd_run_label.show()
-        spinner.start()
-        spinner.show()
-        threading.Thread(target=fetch_model_list, name="model-list", daemon=True).start()
+        model_list_handled = False
+
+        def handle_model_list():
+            """Fill in the form from the fetched model list, then show it. Runs once."""
+            nonlocal model_list_handled, model_management_window
+            if model_list_handled:
+                return
+            model_list_handled = True
+            error = model_list_result.get("error")
+            if error is not None:
+                print(f"Could not load the model list: {error}", file=sys.stderr)
+                if sys.platform == "win32" and not show_server_console():
+                    details = _("See {} for details.").format(server_log_path("model_management_server.log"))
+                else:
+                    details = _("Check the console for details.")
+                reveal_form()  # so the dialog can still be closed normally
+                show_dialog(_("Could not start the model manager.") + " " + details,
+                            _("Model list unavailable"), "error", image_paths)
+                return
+            model_management_window = ModelManagementWindow(
+                config_path_dir, python_path, populate_model_combo,
+                model_details=model_list_result["details"])
+            # 'populate_model_combo' is also called by the model manager window after an install.
+            populate_model_combo(model_management_window.get_installed_model_list())
+            label.set_sensitive(True)
+            apply_layer_settings()
+            mark_opened_this_session()
+            reveal_form()
+            fit_to_contents()
+
+        # Decide before starting the server: the fallback check looks for a running server.
+        first_open = not opened_earlier_this_session()
+        fetch_thread = threading.Thread(target=fetch_model_list, name="model-list", daemon=True)
+        fetch_thread.start()
+        if not first_open:
+            fetch_thread.join(LATER_OPEN_WAIT_S)
+        if not first_open and not fetch_thread.is_alive():
+            handle_model_list()  # the form is complete before the dialog is first drawn
+        else:
+            show_splash()
+
+        # Wait for user to click
+        dialog.show()
 
         while True:
             if run_load_model_thread is None:
@@ -957,27 +1080,7 @@ def run(procedure, run_mode, image, layer, config, data):
                 model_combo.set_sensitive(True)
 
             elif response == SDDialogResponse.ModelListReady:
-                spinner.stop()
-                spinner.hide()
-                sd_run_label.hide()
-                fit_to_contents()  # the status row is gone
-                error = model_list_result.get("error")
-                if error is not None:
-                    print(f"Could not load the model list: {error}", file=sys.stderr)
-                    if sys.platform == "win32" and not show_server_console():
-                        details = _("See {} for details.").format(server_log_path("model_management_server.log"))
-                    else:
-                        details = _("Check the console for details.")
-                    show_dialog(_("Could not start the model manager.") + " " + details,
-                                _("Model list unavailable"), "error", image_paths)
-                    continue
-                model_management_window = ModelManagementWindow(
-                    config_path_dir, python_path, populate_model_combo,
-                    model_details=model_list_result["details"])
-                # 'populate_model_combo' is also called by the model manager window after an install.
-                populate_model_combo(model_management_window.get_installed_model_list())
-                label.set_sensitive(True)
-                apply_layer_settings()
+                handle_model_list()  # does nothing if it already ran before the dialog appeared
 
             elif response == SDDialogResponse.RunInferenceComplete:
                 print("run inference complete.")
