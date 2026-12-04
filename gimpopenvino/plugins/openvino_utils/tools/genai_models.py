@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
+from importlib import metadata
 import json
 import logging
 import os
@@ -10,6 +11,10 @@ from pathlib import Path
 
 with Path(__file__).with_name("genai_models.json").open(encoding="utf-8") as f:
     CATALOG = json.load(f)
+
+# GenAI's own generation defaults for an export, saved next to it so the model list does not
+# have to open every pipeline each time the model management server starts.
+SPEC_CACHE = ".genai_spec.json"
 
 
 @dataclass(frozen=True)
@@ -107,7 +112,18 @@ def pipeline_kind(path, entry):
     return family, kind
 
 
-def open_pipeline(model):
+def _build_spec(model, family, kind, defaults):
+    spec = {
+        "kind": kind, "width": defaults["width"], "height": defaults["height"],
+        "steps": defaults["steps"], "guidance": defaults["guidance"],
+        "max_guidance": max(20.0, defaults["guidance"]),
+        "negative_prompt": not family.startswith(("Flux", "LatentConsistencyModel")),
+    }
+    spec.update(model.entry.get("defaults", {}))
+    return spec
+
+
+def _open(model):
     import openvino_genai
 
     family, kind = pipeline_kind(model.path, model.entry)
@@ -115,27 +131,81 @@ def open_pipeline(model):
                else openvino_genai.Text2ImagePipeline)
     pipe = factory(str(model.path))
     config = pipe.get_generation_config()
-    spec = {
-        "kind": kind, "width": config.width, "height": config.height,
-        "steps": config.num_inference_steps, "guidance": config.guidance_scale,
-        "max_guidance": max(20.0, config.guidance_scale),
-        "negative_prompt": not family.startswith(("Flux", "LatentConsistencyModel")),
-    }
-    spec.update(model.entry.get("defaults", {}))
-    return pipe, spec
+    defaults = {"width": config.width, "height": config.height,
+                "steps": config.num_inference_steps, "guidance": config.guidance_scale}
+    return pipe, family, kind, defaults
+
+
+def open_pipeline(model):
+    pipe, family, kind, defaults = _open(model)
+    return pipe, _build_spec(model, family, kind, defaults)
+
+
+def _genai_version():
+    try:
+        return metadata.version("openvino-genai")
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _load_saved_defaults(path, key):
+    try:
+        saved = json.loads((path / SPEC_CACHE).read_text(encoding="utf-8"))
+        if saved["key"] == key:
+            defaults = saved["defaults"]
+            if all(isinstance(defaults[k], (int, float)) for k in ("width", "height", "steps", "guidance")):
+                return defaults
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _save_defaults(path, key, defaults):
+    # Write-then-rename so a concurrent reader never sees a partial file. A read-only
+    # export just keeps being probed.
+    tmp = path / f"{SPEC_CACHE}.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(json.dumps({"key": key, "defaults": defaults}), encoding="utf-8")
+        os.replace(tmp, path / SPEC_CACHE)
+    except OSError as exc:
+        logging.info("Could not save generation defaults for %s: %s", path, exc)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 @lru_cache(maxsize=128)
 def _probe(model, stamp):
     # Cache only the small spec, never a pipeline or its weights.
-    return open_pipeline(model)[1]
+    family, kind = pipeline_kind(model.path, model.entry)
+    key = {"stamp": [list(item) for item in stamp], "kind": kind, "genai": _genai_version()}
+    defaults = _load_saved_defaults(model.path, key)
+    if defaults is None:
+        pipe, family, kind, defaults = _open(model)
+        del pipe  # only the defaults are kept
+        _save_defaults(model.path, key, defaults)
+    return _build_spec(model, family, kind, defaults)
+
+
+def _stamp(path):
+    """Names, sizes and times of an export's files and component folders, one level deep."""
+    items = []
+    for entry in sorted(path.iterdir()):
+        if entry.name == "cache" or entry.name.startswith(SPEC_CACHE):
+            continue
+        st = entry.stat()
+        items.append((entry.name, st.st_mtime_ns, st.st_size))
+        if entry.is_dir():
+            for child in sorted(entry.iterdir()):
+                cst = child.stat()
+                items.append((f"{entry.name}/{child.name}", cst.st_mtime_ns, cst.st_size))
+    return tuple(items)
 
 
 def model_spec(model):
-    # Component directories change when an incomplete export is finished/replaced.
-    stamp = tuple((p.name, p.stat().st_mtime_ns) for p in sorted(model.path.iterdir())
-                  if p.name != "cache")
-    return _probe(model, stamp)
+    # The stamp changes when an incomplete export is finished or a component is replaced.
+    return _probe(model, _stamp(model.path))
 
 
 def installed_spec(model):

@@ -77,14 +77,13 @@ class ModelManagementWindow(Gtk.Window):
                                           "model_management_server.log",
                                           close_fds=True)
 
-        # make sure that the server is running before we proceed...
-        connect_retries = 30
+        # make sure that the server is running before we proceed. Check often so the
+        # dialog opens as soon as the server is ready, giving up after 30 seconds.
+        deadline = time.monotonic() + 30
         while self.is_server_running() is False:
-           time.sleep(1)
-           connect_retries = connect_retries - 1
-
-           if connect_retries<=0:
-               raise RuntimeError("Error in Model Management Server startup...")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Error in Model Management Server startup...")
+            time.sleep(0.1)
 
         # Connect the delete-event signal to a custom handler
         self.connect("delete-event", self.on_delete_event)
