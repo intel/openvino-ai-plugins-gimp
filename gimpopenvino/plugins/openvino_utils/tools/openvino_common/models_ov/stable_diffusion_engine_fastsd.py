@@ -63,7 +63,7 @@ class StableDiffusionEngineFastSD:
     ):
         prev_width = self.config.lcm_diffusion_setting.image_width
         prev_height = self.config.lcm_diffusion_setting.image_height
-        print(f"Running Stable Diffusion with prompt: {prompt}")
+        print(f"Running Image Generation with prompt: {prompt}")
         self.config.lcm_diffusion_setting.prompt = prompt
         self.config.lcm_diffusion_setting.image_height = height
         self.config.lcm_diffusion_setting.image_width = width

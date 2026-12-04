@@ -14,7 +14,7 @@ The plugins run inside GIMP (the host application) on the CPU. Model inference i
 
 - Hardware:
   - Intel® CPU. For NPU execution, an Intel® Core™ Ultra platform
-  - 16GB system memory as minimum requirement
+  - 16GB system memory as minimum requirement. A workstation-class system is recommended for the [Qwen-Image models](./GIMP_ImageGeneration_Usage.md#qwen-image-and-z-image-turbo): they need at least 32GB system memory, 32GB virtual memory (page file) and 100GB of free disk space for model conversion
   - internet connection is required for installation
 - Driver:
   - Intel® GPU driver (for GPU execution): Use the most recent driver you have available, e.g. from [Intel® Driver & Support Assistant](https://www.intel.com/content/www/us/en/support/detect.html).
@@ -116,7 +116,7 @@ Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.
     This step will take time for downloading necessary packages. It creates the Python virtual environment `gimpenv3` in `C:\Users\Public\GIMP` (next to the cloned repo), installs the required packages and copies the plugins into GIMP's plugin folder. From PowerShell, run `openvino-ai-plugins-gimp\install.ps1` instead; it takes the same options.
 
     The script detects the installed GIMP version (including the Microsoft Store version) and copies the plugins into that version's plugin folder, e.g. `%APPDATA%\GIMP\3.2\plug-ins` for GIMP 3.2. If it can't find GIMP, it assumes 3.2. Options:
-    - `-i` (or `--install_models`): also start the interactive model downloader so you can pick the Stable Diffusion models to install.
+    - `-i` (or `--install_models`): also start the interactive model downloader so you can pick models for **Image Generation**.
     - `--gimp-version X.Y` (e.g. `--gimp-version 3.0`): install for a specific GIMP version. Run the script once per version to install for several versions side by side.
 
     The Semantic Segmentation and Super Resolution models are included with the plugins. FastSD downloads its models the first time you use them.
@@ -124,10 +124,10 @@ Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.
     > __Important__:
     > The plugins record the location of `gimpenv3`. Don't move or rename `gimpenv3` or the repo after installing. If you do, run `install.bat` again from the folder that contains the repo.
 
-- After creating python environment, gimpenv3, and downloaded necessary packages, you can now launch GIMP application. See the [Usage Guide](GIMP_StableDiffusion_Usage.md) for running Stable Diffusion example.
+- After creating python environment, gimpenv3, and downloaded necessary packages, you can now launch GIMP application. See the [Usage Guide](GIMP_ImageGeneration_Usage.md) for Running Image Generation example.
 
 ### Verify Installation
-Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Semantic Segmentation, Super Resolution, Stable Diffusion and FastSD.
+Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Semantic Segmentation, Super Resolution, Image Generation and FastSD.
 
 If the menu is missing:
 * Check that the plugins are in `%APPDATA%\GIMP\<version>\plug-ins` for your GIMP version, e.g. `%APPDATA%\GIMP\3.2\plug-ins` (folders `semseg_ov`, `superresolution_ov`, `stable_diffusion_ov`, `fastsd_ov` and `openvino_utils`). **Help → About GIMP** shows your GIMP version.
@@ -140,11 +140,13 @@ C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe -c "import openvino as ov; prin
 This should print e.g. `['CPU', 'GPU', 'NPU']`. If GPU or NPU is missing, install or update the driver (see [Prerequisites](#prerequisites)) and run `install.bat` again.
 
 ### Downloading more models later
-You can install Stable Diffusion models at any time from the "Model" button in the Stable Diffusion plugin (see the [Usage Guide](GIMP_StableDiffusion_Usage.md)), or with the console model downloader:
+You can install models for **Image Generation** at any time from the **Model** button in the Image Generation dialog (see the [Usage Guide](GIMP_ImageGeneration_Usage.md)), or with the console model downloader:
 ```sh
 C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe C:\Users\Public\GIMP\openvino-ai-plugins-gimp\model_setup.py
 ```
-Models are stored in `%USERPROFILE%\openvino-ai-plugins-gimp`. This is a separate folder from the cloned repo; it holds only the models (in `weights`) and temporary download files (in `mms_tmp`), and is kept when you update or reinstall the plugins. To store models somewhere else, set the `GIMP_OPENVINO_MODELS_PATH` environment variable before installing and keep it set when starting GIMP.
+Both offer the same models, including [FLUX](./GIMP_ImageGeneration_Usage.md#flux-text-to-image-models) and [Qwen-Image and Z-Image-Turbo](./GIMP_ImageGeneration_Usage.md#qwen-image-and-z-image-turbo).
+
+Models are stored in `%USERPROFILE%\openvino-ai-plugins-gimp\weights`, separate from the cloned repo, and are kept when you update or reinstall the plugins. To change the model base directory, set `GIMP_OPENVINO_MODELS_PATH` before installing and keep it set when running the downloader or starting GIMP.
 
 ### Model server logs
 The Image Generation, FastSD and model management plugins each start a Python model server in the background. On Windows its console window is hidden, and its output goes to a log file in the models folder: `stable_diffusion_server.log`, `fastsd_server.log` or `model_management_server.log`. Each file is overwritten when its server starts. Check these logs if a model fails to load or install.
