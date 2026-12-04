@@ -30,7 +30,8 @@ PORT = 65432  # The port used by the server
 
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","openvino_utils")])
 from plugin_utils import *
-from model_management_window import ModelManagementWindow
+from model_management_window import (ModelManagementWindow, ensure_model_management_server,
+                                     fetch_model_details)
 from tools.tools_utils import (base_model_dir, config_path_dir, SDOptionCache, start_model_server,
     server_log_path, show_server_console)
 
@@ -186,6 +187,7 @@ class SDDialogResponse(IntEnum):
     RunInferenceComplete = 778
     ProgressUpdate = 779
     LoadModelFailed = 780
+    ModelListReady = 781
 
 def check_files_exist(dir_path, files):
     return all(os.path.isfile(Path(dir_path) / file) for file in files)
@@ -715,17 +717,18 @@ def run(procedure, run_mode, image, layer, config, data):
             model_combo.connect("changed", refresh_controls)
             refresh_controls()
 
-        model_management_window = ModelManagementWindow(config_path_dir, python_path, populate_model_combo)
-
-        installed_models = model_management_window.get_installed_model_list()
-
-        # do the initial population of the model_combo.
-        # Note that 'populate_model_combo' can be called again by the ModelManagerWindow,
-        #  upon installation of a model.
-        populate_model_combo(installed_models)
+        # The model list comes from the model management server, which may need to start first.
+        # Show the dialog straight away with an empty list and fill it in when the list arrives
+        # (see SDDialogResponse.ModelListReady). Model, Load Models and Generate stay disabled
+        # until then.
+        model_management_window = None
+        model_list_result = {}
+        populate_model_combo([])
+        label.set_sensitive(False)
 
         def model_management_launch_button_clicked(widget):
-            model_management_window.display()
+            if model_management_window is not None:
+                model_management_window.display()
 
         label.connect("clicked", model_management_launch_button_clicked)
 
@@ -776,19 +779,21 @@ def run(procedure, run_mode, image, layer, config, data):
             return notes
 
         generation_params = find_generation_params(image, layer)
-        if generation_params:
+
+        def apply_layer_settings():
+            if not generation_params:
+                return
             try:
                 notes = apply_generation_params(generation_params)
-            except Exception as e:  # a damaged record must not stop the dialog from opening
+            except Exception as e:  # a damaged record must not stop the dialog from working
                 print(f"Could not apply the layer's generation settings: {e}")
-                notes = None
-            if notes is not None:
-                params_label = Gtk.Label(label=" ".join(
-                    [_("Settings loaded from the selected layer.")] + notes))
-                params_label.set_line_wrap(True)
-                params_label.set_xalign(0.0)
-                grid.attach(params_label, 0, 13, 4, 1)
-                params_label.show()
+                return
+            params_label = Gtk.Label(label=" ".join(
+                [_("Settings loaded from the selected layer.")] + notes))
+            params_label.set_line_wrap(True)
+            params_label.set_xalign(0.0)
+            grid.attach(params_label, 0, 13, 4, 1)
+            params_label.show()
 
         # Wait for user to click
         dialog.show()
@@ -798,6 +803,21 @@ def run(procedure, run_mode, image, layer, config, data):
         run_load_model_thread = None
 
         runner = None
+
+        def fetch_model_list():
+            # Background thread: no GTK calls except handing the result back to the dialog loop.
+            try:
+                ensure_model_management_server(python_path)
+                model_list_result["details"] = fetch_model_details()
+            except Exception as e:
+                model_list_result["error"] = e
+            GLib.idle_add(dialog.response, SDDialogResponse.ModelListReady)
+
+        sd_run_label.set_label(_("Loading models..."))
+        sd_run_label.show()
+        spinner.start()
+        spinner.show()
+        threading.Thread(target=fetch_model_list, name="model-list", daemon=True).start()
 
         while True:
             if run_load_model_thread is None:
@@ -923,6 +943,28 @@ def run(procedure, run_mode, image, layer, config, data):
                 refresh_controls()
                 model_combo.set_sensitive(True)
 
+            elif response == SDDialogResponse.ModelListReady:
+                spinner.stop()
+                spinner.hide()
+                sd_run_label.hide()
+                error = model_list_result.get("error")
+                if error is not None:
+                    print(f"Could not load the model list: {error}", file=sys.stderr)
+                    if sys.platform == "win32" and not show_server_console():
+                        details = _("See {} for details.").format(server_log_path("model_management_server.log"))
+                    else:
+                        details = _("Check the console for details.")
+                    show_dialog(_("Could not start the model manager.") + " " + details,
+                                _("Model list unavailable"), "error", image_paths)
+                    continue
+                model_management_window = ModelManagementWindow(
+                    config_path_dir, python_path, populate_model_combo,
+                    model_details=model_list_result["details"])
+                # 'populate_model_combo' is also called by the model manager window after an install.
+                populate_model_combo(model_management_window.get_installed_model_list())
+                label.set_sensitive(True)
+                apply_layer_settings()
+
             elif response == SDDialogResponse.RunInferenceComplete:
                 print("run inference complete.")
                 if run_inference_thread:
@@ -945,7 +987,8 @@ def run(procedure, run_mode, image, layer, config, data):
              
 
             else:
-                model_management_window.stop_poll_thread()
+                if model_management_window is not None:
+                    model_management_window.stop_poll_thread()
 
 #                dialog.destroy()
                 return procedure.new_return_values(

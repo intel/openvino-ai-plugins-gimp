@@ -16,6 +16,58 @@ from tools.model_install_state import (
 
 from tools.tools_utils import start_model_server
 
+MODEL_MANAGEMENT_HOST = "127.0.0.1"
+MODEL_MANAGEMENT_PORT = 65434
+
+
+def model_management_server_running():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.1) # <- set connection timeout to 100 ms (default is a few seconds)
+            s.connect((MODEL_MANAGEMENT_HOST, MODEL_MANAGEMENT_PORT))
+            s.sendall(b"ping")
+            return s.recv(1024).decode() == "ping"
+    except Exception:
+        return False
+
+
+def ensure_model_management_server(python_path, timeout=30):
+    """Start the model management server if needed and wait until it answers.
+
+    Does not touch GTK, so it can run on a background thread.
+    """
+    if not model_management_server_running():
+        server_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools",
+                                   "model_management_server.py")
+        start_model_server([python_path, server_path], "model_management_server.log", close_fds=True)
+
+    # Check often so callers continue as soon as the server is ready.
+    deadline = time.monotonic() + timeout
+    while not model_management_server_running():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Error in Model Management Server startup...")
+        time.sleep(0.1)
+
+
+def _read_model_details(s):
+    s.settimeout(120)
+    s.sendall(b"get_all_model_details_v2")
+    with s.makefile("rb") as stream:
+        header = stream.read(4)
+        if len(header) != 4:
+            raise ConnectionError("Model manager disconnected while listing models")
+        return json.loads(stream.read(int.from_bytes(header, "big")))
+
+
+def fetch_model_details():
+    """(installed models, installable model details) from the running server. GTK-free."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.connect((MODEL_MANAGEMENT_HOST, MODEL_MANAGEMENT_PORT))
+            return _read_model_details(s)
+    except (OSError, ValueError) as e:
+        raise RuntimeError("Could not read the model list. Restart GIMP after updating the plug-ins.") from e
+
 class ErrorWindow(Gtk.Dialog):
     def __init__(self, parent, summary, details):
         Gtk.Dialog.__init__(self, title="Error", transient_for=parent, flags=0)
@@ -58,7 +110,9 @@ class ErrorWindow(Gtk.Dialog):
         self.show_all()
 
 class ModelManagementWindow(Gtk.Window):
-    def __init__(self, config_path, python_path, models_updated_callback):
+    def __init__(self, config_path, python_path, models_updated_callback, model_details=None):
+        """model_details: the result of fetch_model_details(), if the caller already has it.
+        Otherwise the server is started and the list fetched here, blocking the caller."""
         Gtk.Window.__init__(self, title="Image Generation Model Management")
         #self.set_default_size(1200, 800)
 
@@ -66,29 +120,17 @@ class ModelManagementWindow(Gtk.Window):
         self.set_visible(False)
 
         self._models_updated_callback = models_updated_callback
-        self._host = "127.0.0.1"
-        self._port = 65434
-        server = "model_management_server.py"
-        server_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", server)
+        self._host = MODEL_MANAGEMENT_HOST
+        self._port = MODEL_MANAGEMENT_PORT
 
-        #if it's not running already, start it up!
-        if( self.is_server_running() is False ):
-            _process = start_model_server([python_path, server_path],
-                                          "model_management_server.log",
-                                          close_fds=True)
-
-        # make sure that the server is running before we proceed. Check often so the
-        # dialog opens as soon as the server is ready, giving up after 30 seconds.
-        deadline = time.monotonic() + 30
-        while self.is_server_running() is False:
-            if time.monotonic() >= deadline:
-                raise RuntimeError("Error in Model Management Server startup...")
-            time.sleep(0.1)
+        if model_details is None:
+            ensure_model_management_server(python_path)
+            model_details = fetch_model_details()
 
         # Connect the delete-event signal to a custom handler
         self.connect("delete-event", self.on_delete_event)
 
-        self._installed_models, installable_model_details = self.get_all_model_details()
+        self._installed_models, installable_model_details = model_details
 
         self.poll_install_status_thread = None
         self.bStopPoll = False
@@ -391,24 +433,10 @@ class ModelManagementWindow(Gtk.Window):
 
 
     def _all_model_details(self, s):
-        s.settimeout(120)
-        s.sendall(b"get_all_model_details_v2")
-        with s.makefile("rb") as stream:
-            header = stream.read(4)
-            if len(header) != 4:
-                raise ConnectionError("Model manager disconnected while listing models")
-            return json.loads(stream.read(int.from_bytes(header, "big")))
+        return _read_model_details(s)
 
     def get_all_model_details(self):
-
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.connect((self._host, self._port))
-
-                return self._all_model_details(s)
-
-        except (OSError, ValueError) as e:
-            raise RuntimeError("Could not read the model list. Restart GIMP after updating the plug-ins.") from e
+        return fetch_model_details()
 
 
     def on_cancel_clicked(self, button, model_id):
@@ -475,16 +503,5 @@ class ModelManagementWindow(Gtk.Window):
         return True
 
     def is_server_running(self):
-        ret = False
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(0.1) # <- set connection timeout to 100 ms (default is a few seconds)
-                s.connect((self._host, self._port))
-                s.sendall(b"ping")
-                data = s.recv(1024)
-                if data.decode() == "ping":
-                    ret = True
-        except Exception as e:
-            ret = False
-        return ret
+        return model_management_server_running()
 
