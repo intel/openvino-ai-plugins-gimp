@@ -43,7 +43,7 @@ You can also run `python model_setup.py` from the repository root in the plug-in
 
 For **Klein**, allow about **16 GB for the source download**, plus space for the FP16 export and compilation cache. The installer skips the duplicate root checkpoint but downloads the components needed for conversion. You do not need to run an export command yourself.
 
-After installation, open **Layer → OpenVINO-AI-Plugins → Image Generation** without a layer mask. Select **FLUX.2 Klein 4B [FP16]**, click **Load Models**, enter a prompt, then click **Generate**. Its preset is 512×512. Both FLUX entries hide the negative prompt and initial-image controls. In contrast, SDXL Base accepts a negative prompt, and GenAI inpainting models appear when the layer has a mask. **Advanced Settings** lets you adjust steps and guidance within the selected model's range.
+After installation, open **Layer → OpenVINO-AI-Plugins → Image Generation** without a layer mask. Select **FLUX.2 Klein 4B [FP16]**, click **Load Models**, enter a prompt, then click **Generate**. Its preset is 512×512; see [Choose the image size](#choose-the-image-size) to change it. Both FLUX entries hide the negative prompt and initial-image controls. In contrast, SDXL Base accepts a negative prompt, and GenAI inpainting models appear when the layer has a mask. **Advanced Settings** lets you adjust steps and guidance within the selected model's range.
 
 For other models, start with **Advanced Settings** off to use their presets: SD 1.5 LCM uses four steps and SDXL Turbo uses two. When you generate with advanced settings on, the dialog remembers your steps and guidance for that model without applying them to other models.
 
@@ -53,10 +53,10 @@ For other models, start with **Advanced Settings** off to use their presets: SD 
 
 Install these text-to-image models from **Model Manager** or `python model_setup.py`. The installer converts the original Diffusers checkpoint locally, using INT4 weights for both Qwen models and FP16 for Z-Image-Turbo. INT4 does not reduce the source download sizes shown below. Allow additional disk space for the export and compilation cache. The plug-in requires OpenVINO and OpenVINO GenAI 2026.5 or newer.
 
-| Select in Model Manager | Model ID | Source download | Size | Steps | Guidance |
+| Select in Model Manager | Model ID | Source download | Default size | Steps | Guidance |
 | --- | --- | --- | --- | --- | --- |
 | Qwen-Image [INT4] | `qwen_image` | [Qwen/Qwen-Image](https://huggingface.co/Qwen/Qwen-Image), about 58 GB | 1328 x 1328 | 50 | 4.0 |
-| Qwen-Image-2.1 [INT4] | `qwen_image_2_1` | [Qwen/Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1), about 33 GB | 2048 x 2048 | 40 | 1.0 |
+| Qwen-Image-2.1 [INT4] | `qwen_image_2_1` | [Qwen/Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1), about 33 GB | 1328 x 1328 | 40 | 1.0 |
 | Z-Image-Turbo [FP16] | `z_image_turbo` | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), about 33 GB | 1024 x 1024 | 9 | 0.0 |
 
 If you already installed a Qwen FP16 export, select the **[INT4]** entry to install the new version alongside it. Your FP16 files are not overwritten. If a previous conversion failed, the installer reuses its saved source checkpoint.
@@ -66,6 +66,14 @@ During INT4 conversion, Optimum writes a temporary floating-point export before 
 Open **Image Generation** on a layer without a mask, select the installed model, and click **Load Models**. Both Qwen models accept a negative prompt when guidance is above 1.0; leaving it blank does not disable guidance. Z-Image-Turbo is distilled for unguided generation and does not use a negative prompt.
 
 **Qwen-Image-2.1** uses the [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE). This entry supports text-to-image generation, not image editing. Use at least two inference steps; one step can produce a fully transparent image.
+
+### Choose the image size
+
+For the FLUX text-to-image models, Qwen-Image, Qwen-Image-2.1 and Z-Image-Turbo, the dialog shows **Image Size** below the prompts. Set the width and height from 256 to 2048 pixels, in steps of 16, then click **Load Models**. These models are compiled for one size at a time, so **Generate** stays unavailable after you change the size until the model is loaded again. Each model remembers the last size you loaded it with. Inpainting models, such as FLUX.1 Fill, use the size of the image you paint on, and other models use their fixed size.
+
+Generation time grows quickly with size. On an Intel® Arc™ Pro B65 with 32 GB, one Qwen-Image-2.1 step took 0.9 s at 1024×1024 and 8.1 s at 2048×2048. Its default is 1328×1328.
+
+The first load at a new size compiles the model for that size, which takes longer. The compiled result is kept in the model's `cache` folder, in a subfolder per size. Only the three most recently used sizes are kept, because each can take several gigabytes. For Qwen-Image-2.1, each size takes about 4 GB.
 
 ### If installation or startup fails
 

@@ -16,6 +16,11 @@ with Path(__file__).with_name("genai_models.json").open(encoding="utf-8") as f:
 # have to open every pipeline each time the model management server starts.
 SPEC_CACHE = ".genai_spec.json"
 
+# Text-to-image pipelines that can generate at any size within these limits. Width and height
+# must be multiples of 16 for all of them. Catalog "defaults" can override the limits.
+SIZE_CONFIGURABLE_FAMILIES = ("Flux", "QwenImage", "ZImage")
+MIN_SIZE, MAX_SIZE, SIZE_STEP = 256, 2048, 16
+
 
 @dataclass(frozen=True)
 class Model:
@@ -118,9 +123,22 @@ def _build_spec(model, family, kind, defaults):
         "steps": defaults["steps"], "guidance": defaults["guidance"],
         "max_guidance": max(20.0, defaults["guidance"]),
         "negative_prompt": not family.startswith(("Flux", "LatentConsistencyModel")),
+        "size_configurable": kind == "text-to-image" and family.startswith(SIZE_CONFIGURABLE_FAMILIES),
+        "min_size": MIN_SIZE, "max_size": MAX_SIZE, "size_step": SIZE_STEP,
     }
     spec.update(model.entry.get("defaults", {}))
     return spec
+
+
+def check_size(spec, width, height):
+    """Validate a requested output size against a model's spec; returns the spec values."""
+    if not spec.get("size_configurable"):
+        raise ValueError("This model's output size cannot be changed")
+    low, high, step = spec["min_size"], spec["max_size"], spec["size_step"]
+    for name, value in (("Width", width), ("Height", height)):
+        if not low <= value <= high or value % step:
+            raise ValueError(f"{name} must be a multiple of {step} from {low} to {high}, not {value}")
+    return {"width": int(width), "height": int(height)}
 
 
 def _open(model):
