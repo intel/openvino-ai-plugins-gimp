@@ -65,7 +65,7 @@ def progress_callback(i, conn):
     tosend = bytes(str(i), 'utf-8')
     conn.sendall(tosend)
 
-def run(model_name, available_devices, power_mode):
+def run(model_name, available_devices, power_mode, size=None):
     weight_path = get_weight_path()
     scheduler = EulerDiscreteScheduler(
         beta_start=0.00085,
@@ -77,7 +77,7 @@ def run(model_name, available_devices, power_mode):
         model_path = str(genai_model.path)
         profiles = genai_model.profiles(available_devices, get_npu_architecture(ov.Core()).value)
         devices = profiles.get(power_mode.lower(), profiles["best performance"])
-        engine = GenAIEngine(genai_model, devices)
+        engine = GenAIEngine(genai_model, devices, size)
     elif model_name not in fast_sd_models_up:
         model_paths = {
             "sd_1.4": ["stable-diffusion-ov", "stable-diffusion-1.4"],
@@ -461,6 +461,8 @@ def start():
     model_name = sys.argv[1].lower()
     device_list = ast.literal_eval(sys.argv[2])
     power_mode = sys.argv[3]
+    # Optional output size (width, height) for size-configurable GenAI models.
+    size = (int(sys.argv[4]), int(sys.argv[5])) if len(sys.argv) > 5 else None
     def exit_with_gimp(proc):
         proc.wait()
         os._exit(0)
@@ -469,7 +471,7 @@ def start():
         if "gimp" in proc.name():
             threading.Thread(target=exit_with_gimp, args=(proc,), daemon=True).start()
             break
-    run(model_name, device_list, power_mode)
+    run(model_name, device_list, power_mode, size)
 
 if __name__ == "__main__":
    start()
