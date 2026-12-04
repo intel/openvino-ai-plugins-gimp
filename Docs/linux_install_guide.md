@@ -99,7 +99,7 @@ This should print e.g. `['CPU', 'GPU', 'NPU']`. If you install or update GPU or 
    git clone https://github.com/intel/openvino-ai-plugins-gimp.git
    ```
 
-2. Run the install script **from `$HOME/GIMP`**. It creates the Python virtual environment `$HOME/GIMP/gimpenv3`, installs the required packages and copies the plugins into GIMP's plugin folder. The `-i` option then starts the interactive model downloader so you can pick the Stable Diffusion models to install.
+2. Run the install script **from `$HOME/GIMP`**. It creates the Python virtual environment `$HOME/GIMP/gimpenv3`, installs the required packages and copies the plugins into GIMP's plugin folder. The `-i` option then starts the interactive downloader so you can pick models for **Image Generation**.
    ```sh
    cd $HOME/GIMP
    chmod +x openvino-ai-plugins-gimp/install.sh
@@ -110,11 +110,11 @@ This should print e.g. `['CPU', 'GPU', 'NPU']`. If you install or update GPU or 
 > **Important:** The script creates the virtual environment in the directory you run it from, and the plugins record that location. Always run it from `$HOME/GIMP`, and don't move or rename `gimpenv3` or the repo afterwards. If you do, re-run the install script.
 
 #### Downloading more models later
-To add Stable Diffusion models at any time, run the model downloader again:
+To add models for **Image Generation** at any time, run the model downloader again:
 ```sh
 $HOME/GIMP/gimpenv3/bin/python3 $HOME/GIMP/openvino-ai-plugins-gimp/model_setup.py
 ```
-Models are stored in `~/openvino-ai-plugins-gimp`. This is a separate folder from the repo you cloned into `$HOME/GIMP/openvino-ai-plugins-gimp`; it holds only the models (in `weights`) and temporary download files (in `mms_tmp`), and is kept when you update or reinstall the plugins. To store models somewhere else, set the `GIMP_OPENVINO_MODELS_PATH` environment variable before installing and when starting GIMP.
+Models are stored in `~/openvino-ai-plugins-gimp/weights`, separate from the Git checkout, and are kept when you update or reinstall the plugins. To change the model base directory, set `GIMP_OPENVINO_MODELS_PATH` before installation and use the same value when running the downloader or starting GIMP. See the [Image Generation guide](./GIMP_StableDiffusion_Usage.md#install-image-generation-models) for the FLUX, Qwen-Image and Z-Image-Turbo downloads and their disk requirements.
 
 ### Start GIMP
 A GIMP built from source in `/usr/local` needs these environment variables **every time it starts**, so put them in a small launcher script:
@@ -130,7 +130,7 @@ chmod +x $HOME/GIMP/run-gimp.sh
 Start GIMP with `$HOME/GIMP/run-gimp.sh`. A GIMP started from the desktop app menu won't have these variables set, unless the menu entry runs this script.
 
 ### Verify Installation
-Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Semantic Segmentation, Super Resolution, Stable Diffusion and FastSD.
+Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Semantic Segmentation, Super Resolution, Image Generation and FastSD.
 
 If the menu is missing:
 * Check that the plugins are in `~/.config/GIMP/<version>/plug-ins` for your GIMP version, e.g. `~/.config/GIMP/3.2/plug-ins` (folders `semseg_ov`, `superresolution_ov`, `stable_diffusion_ov`, `fastsd_ov` and `openvino_utils`). Run `gimp-3 --version` to see your GIMP version.
