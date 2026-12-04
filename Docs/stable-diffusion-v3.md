@@ -19,7 +19,7 @@ These models can't be installed from the Model Manager; convert them yourself wi
 
 ### Converting the Models Using optimum-cli
 
-The steps below use the OpenVINO™ GenAI 2026.5 release. Models exported with a newer OpenVINO™ than the plugins use may not load, so check the plugins' OpenVINO™ version with `gimpenv3\Scripts\python.exe -m pip show openvino` (`gimpenv3/bin/python3 -m pip show openvino` on Linux). If it is older than 2026.5, upgrade it with `gimpenv3\Scripts\python.exe -m pip install --upgrade openvino openvino-genai`. Re-running the install script doesn't upgrade an existing OpenVINO™.
+The steps below use the OpenVINO™ GenAI 2026.5 release. Models exported with a newer OpenVINO™ than the plugins use may not load, so check the plugins' OpenVINO™ version with `gimpenv3\Scripts\python.exe -m pip show openvino` (`gimpenv3/bin/python3 -m pip show openvino` on Linux). The plugins require OpenVINO™ 2026.5 or newer; if yours is older, re-run the install script to upgrade it.
 
 Download the requirements files:
 ```
@@ -74,21 +74,14 @@ optimum-cli export openvino --model tensorart/stable-diffusion-3.5-medium-turbo 
 
 ### Model Installation
 
-After the above models are created, create a file called  `install_info.json` inside the square_turbo & square_diffusers directory. This will ensure that the GIMP plugin will recognize this as a valid model. It should contain the following text:
-```
-{
-    "hf_repo_id": "none",
-    "hf_commit_id": "none"
-}
-```
-The plugin writes the model's `config.json` (the devices used for each Power Mode) itself when it detects the model.
+Reopen the Image Generation dialog after the export completes. The plugin recognizes these directories by their GenAI export; you do not need to create `install_info.json`. See [Adding a GenAI image model](./GIMP_ImageGeneration_Usage.md#adding-a-genai-image-model) for using other export directories.
 
 Verify that the copied files and directory structure looks as follows:
 
 ![](figs/sd3_med_directory.png) 
 
 ### Running with GIMP
-After completing model installation steps, SD3.5 Medium - Diffuser & Turbo will now be available in the Stable Diffusion UI. 
-Note that for SD3.5 Medium Turbo - Select Guidance Scale between 0.0 - 1.0, as anything greater than 1.0 will result in a failure. Also, with the Turbo version one can generate valid images in as few as 4 iterations. 
+After installation, **Stable Diffusion 3.0 Medium Diffusers [Square]** and **Stable Diffusion 3.5 Medium Turbo [Square]** are available in the Image Generation dialog.
+Note that for SD3.5 Medium Turbo the dialog limits Guidance Scale to 0.0 - 1.0. Also, with the Turbo version one can generate valid images in as few as 4 iterations. 
 See the screenshot below:
 ![](figs/sd3_med_turbo_gimp.png)

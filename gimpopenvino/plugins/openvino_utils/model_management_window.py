@@ -3,13 +3,70 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Gdk
 import threading
+import json
 import time
 import sys
 import os
 import socket
 import subprocess
+from tools.model_install_state import (
+    ModelInstallState,
+    is_terminal_install_state,
+)
 
 from tools.tools_utils import start_model_server
+
+MODEL_MANAGEMENT_HOST = "127.0.0.1"
+MODEL_MANAGEMENT_PORT = 65434
+
+
+def model_management_server_running():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.1) # <- set connection timeout to 100 ms (default is a few seconds)
+            s.connect((MODEL_MANAGEMENT_HOST, MODEL_MANAGEMENT_PORT))
+            s.sendall(b"ping")
+            return s.recv(1024).decode() == "ping"
+    except Exception:
+        return False
+
+
+def ensure_model_management_server(python_path, timeout=30):
+    """Start the model management server if needed and wait until it answers.
+
+    Does not touch GTK, so it can run on a background thread.
+    """
+    if not model_management_server_running():
+        server_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools",
+                                   "model_management_server.py")
+        start_model_server([python_path, server_path], "model_management_server.log", close_fds=True)
+
+    # Check often so callers continue as soon as the server is ready.
+    deadline = time.monotonic() + timeout
+    while not model_management_server_running():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Error in Model Management Server startup...")
+        time.sleep(0.1)
+
+
+def _read_model_details(s):
+    s.settimeout(120)
+    s.sendall(b"get_all_model_details_v2")
+    with s.makefile("rb") as stream:
+        header = stream.read(4)
+        if len(header) != 4:
+            raise ConnectionError("Model manager disconnected while listing models")
+        return json.loads(stream.read(int.from_bytes(header, "big")))
+
+
+def fetch_model_details():
+    """(installed models, installable model details) from the running server. GTK-free."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.connect((MODEL_MANAGEMENT_HOST, MODEL_MANAGEMENT_PORT))
+            return _read_model_details(s)
+    except (OSError, ValueError) as e:
+        raise RuntimeError("Could not read the model list. Restart GIMP after updating the plug-ins.") from e
 
 class ErrorWindow(Gtk.Dialog):
     def __init__(self, parent, summary, details):
@@ -53,38 +110,27 @@ class ErrorWindow(Gtk.Dialog):
         self.show_all()
 
 class ModelManagementWindow(Gtk.Window):
-    def __init__(self, config_path, python_path, models_updated_callback):
-        Gtk.Window.__init__(self, title="Stable Diffusion Model Management")
+    def __init__(self, config_path, python_path, models_updated_callback, model_details=None):
+        """model_details: the result of fetch_model_details(), if the caller already has it.
+        Otherwise the server is started and the list fetched here, blocking the caller."""
+        Gtk.Window.__init__(self, title="Image Generation Model Management")
         #self.set_default_size(1200, 800)
 
         #self.hide()
         self.set_visible(False)
 
         self._models_updated_callback = models_updated_callback
-        self._host = "127.0.0.1"
-        self._port = 65434
-        server = "model_management_server.py"
-        server_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", server)
+        self._host = MODEL_MANAGEMENT_HOST
+        self._port = MODEL_MANAGEMENT_PORT
 
-        #if it's not running already, start it up!
-        if( self.is_server_running() is False ):
-            _process = start_model_server([python_path, server_path],
-                                          "model_management_server.log",
-                                          close_fds=True)
-
-        # make sure that the server is running before we proceed...
-        connect_retries = 30
-        while self.is_server_running() is False:
-           time.sleep(1)
-           connect_retries = connect_retries - 1
-
-           if connect_retries<=0:
-               raise RuntimeError("Error in Model Management Server startup...")
+        if model_details is None:
+            ensure_model_management_server(python_path)
+            model_details = fetch_model_details()
 
         # Connect the delete-event signal to a custom handler
         self.connect("delete-event", self.on_delete_event)
 
-        self._installed_models, installable_model_details = self.get_all_model_details()
+        self._installed_models, installable_model_details = model_details
 
         self.poll_install_status_thread = None
         self.bStopPoll = False
@@ -277,18 +323,19 @@ class ModelManagementWindow(Gtk.Window):
 
                 install_status = self.get_install_status(s, model_id)
 
-                while( install_status["status"] != "done" ):
+                while not is_terminal_install_state(install_status["state"]):
                     GLib.idle_add(self.update_ui_install_progress, model_id, install_status)
 
                     # poll every 1 second.
                     time.sleep(1)
 
                     if self.bStopPoll is True:
-                        break
+                        return
 
                     install_status = self.get_install_status(s, model_id)
 
-                # If we're here, the model installation is complete (or perhaps it failed)
+                if install_status["state"] == ModelInstallState.UNKNOWN.value:
+                    return
 
                 # We will now get details of all models
                 self._installed_models, installable_model_details = self._all_model_details(s)
@@ -336,12 +383,19 @@ class ModelManagementWindow(Gtk.Window):
         summary = data.decode()
         s.sendall(data) # <- send ack
 
-        # get the details
-        data = s.recv(4096)
-        details = data.decode()
-        s.sendall(data) # <- send ack
+        data = s.recv(1024)
+        details_length = int(data.decode())
+        s.sendall(data)
 
-        return summary, details
+        details_bytes = bytearray()
+        while len(details_bytes) < details_length:
+            chunk = s.recv(details_length - len(details_bytes))
+            if not chunk:
+                raise ConnectionError("Model management server closed while sending error details")
+            details_bytes.extend(chunk)
+
+        s.sendall(b"ack")
+        return summary, details_bytes.decode("utf-8")
 
     def get_install_status(self, s, model_id):
 
@@ -354,7 +408,12 @@ class ModelManagementWindow(Gtk.Window):
         # send the model_id
         s.sendall(bytes(model_id, 'utf-8'))
 
-        # get the status
+        # get the lifecycle state
+        data = s.recv(1024)
+        state = data.decode()
+        s.sendall(data) # <- send ack
+
+        # get the display status
         data = s.recv(1024)
         status = data.decode()
         s.sendall(data) # <- send ack
@@ -364,64 +423,20 @@ class ModelManagementWindow(Gtk.Window):
         percent = float(data.decode())
         s.sendall(data) # <- send ack
 
-        install_status = {"status": status, "percent": percent}
+        install_status = {
+            "state": state,
+            "status": status,
+            "percent": percent,
+        }
 
         return install_status
 
 
     def _all_model_details(self, s):
-        #send cmd
-        s.sendall(b"get_all_model_details")
-
-        # get number of installed models
-        data = s.recv(1024)
-        num_models = int(data.decode())
-
-        #send ack
-        s.sendall(data)
-
-        installed_models = []
-        for i in range(0, num_models):
-            model_detail = {}
-            for detail in ["name", "id"]:
-                data = s.recv(1024)
-                model_detail[detail] = data.decode()
-                #send ack
-                s.sendall(data)
-
-            installed_models.append(model_detail)
-
-        # get the number of installable models
-        data = s.recv(1024)
-        num_installable_models = int(data.decode())
-
-        #send ack
-        s.sendall(data)
-
-        installable_model_details = []
-        for i in range(0, num_installable_models):
-            model_detail = {}
-            for detail in ["name", "description", "id", "install_status"]:
-                data = s.recv(1024)
-                model_detail[detail] = data.decode()
-                #send ack
-                s.sendall(data)
-
-            installable_model_details.append(model_detail)
-
-        return installed_models, installable_model_details
+        return _read_model_details(s)
 
     def get_all_model_details(self):
-
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.connect((self._host, self._port))
-
-                return self._all_model_details(s)
-
-        except Exception as e:
-            print(f"There was a problem getting model details..")
-            print(e)
+        return fetch_model_details()
 
 
     def on_cancel_clicked(self, button, model_id):
@@ -470,7 +485,11 @@ class ModelManagementWindow(Gtk.Window):
                 #wait for ack
                 data = s.recv(1024)
 
-                poll_install_status_thread = threading.Thread(target=self.poll_install_status, args=(model_id,))
+                poll_install_status_thread = threading.Thread(
+                    target=self.poll_install_status,
+                    args=(model_id,),
+                    name=f"model-status-{model_id}",
+                )
                 poll_install_status_thread.start()
 
         except Exception as e:
@@ -484,16 +503,5 @@ class ModelManagementWindow(Gtk.Window):
         return True
 
     def is_server_running(self):
-        ret = False
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(0.1) # <- set connection timeout to 100 ms (default is a few seconds)
-                s.connect((self._host, self._port))
-                s.sendall(b"ping")
-                data = s.recv(1024)
-                if data.decode() == "ping":
-                    ret = True
-        except Exception as e:
-            ret = False
-        return ret
+        return model_management_server_running()
 
