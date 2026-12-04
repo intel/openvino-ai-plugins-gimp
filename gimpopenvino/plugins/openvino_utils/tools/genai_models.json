@@ -88,7 +88,7 @@
   "repo": "black-forest-labs/FLUX.2-klein-4B",
   "exclude": ["flux-2-klein-4b.safetensors", "*.jpg"],
   "split_devices": true,
-  "exclude_npu": ["3720"],
+  "min_npu": "5000",
   "defaults": {
     "width": 512,
     "height": 512,

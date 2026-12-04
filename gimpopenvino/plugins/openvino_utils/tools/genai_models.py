@@ -29,12 +29,23 @@ class Model:
     def entry(self):
         return CATALOG.get(self.id, {})
 
+    def supports_npu(self, npu_arch):
+        """Whether this model may run on an NPU of this architecture ("4000", "5000", ...)."""
+        if npu_arch in ("0000", "3700", *self.entry.get("exclude_npu", [])):
+            return False
+        minimum = self.entry.get("min_npu")
+        if minimum is None:
+            return True
+        try:
+            return int(npu_arch, 16) >= int(minimum, 16)
+        except (TypeError, ValueError):
+            return False
+
     def profiles(self, devices, npu_arch):
         gpus = sorted(d for d in devices if d == "GPU" or d.startswith("GPU."))
         fast = gpus[-1] if gpus else "CPU"
         modes = {"best performance": [fast] * 3}
-        if (self.entry.get("split_devices") and gpus and "NPU" in devices
-                and npu_arch not in ("0000", "3700", *self.entry.get("exclude_npu", []))):
+        if self.entry.get("split_devices") and gpus and "NPU" in devices and self.supports_npu(npu_arch):
             modes["balanced"] = [fast, "NPU", fast]
             modes["best power efficiency"] = ["NPU", "NPU", "GPU.0" if "GPU.0" in gpus else gpus[0]]
         config_path = self.path / "config.json"

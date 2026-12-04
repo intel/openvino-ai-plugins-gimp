@@ -354,16 +354,17 @@ class GenAIModelsTests(unittest.TestCase):
 
     def test_flux_2_klein_offers_npu_power_modes(self):
         model = registry.catalog_model(self.weights, "flux_2_klein_4b")
-        self.assertEqual(model.profiles(["CPU", "GPU", "NPU"], "4000"), {
+        self.assertEqual(model.profiles(["CPU", "GPU", "NPU"], "5000"), {
             "best performance": ["GPU"] * 3,
             "balanced": ["GPU", "NPU", "GPU"],
             "best power efficiency": ["NPU", "NPU", "GPU"],
         })
-        self.assertEqual(list(model.profiles(["CPU", "GPU", "NPU"], "5000")),
+        self.assertEqual(list(model.profiles(["CPU", "GPU", "NPU"], "FFFF")),
                          ["best performance", "balanced", "best power efficiency"])
-        # Meteor Lake's NPU is excluded, and the NPU modes need a GPU for the other parts.
-        self.assertEqual(list(model.profiles(["CPU", "GPU", "NPU"], "3720")), ["best performance"])
-        self.assertEqual(list(model.profiles(["CPU", "NPU"], "4000")), ["best performance"])
+        # Klein needs a Panther Lake (5000) or newer NPU, and a GPU for the other parts.
+        for older in ("3720", "4000", "bogus"):
+            self.assertEqual(list(model.profiles(["CPU", "GPU", "NPU"], older)), ["best performance"])
+        self.assertEqual(list(model.profiles(["CPU", "NPU"], "5000")), ["best performance"])
         self.assertEqual(list(model.profiles(["CPU", "GPU"], "0000")), ["best performance"])
 
     def test_existing_power_profile_never_selects_an_unavailable_device(self):
