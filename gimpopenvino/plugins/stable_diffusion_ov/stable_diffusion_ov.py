@@ -435,11 +435,16 @@ def run(procedure, run_mode, image, layer, config, data):
             size_spin.set_snap_to_ticks(True)  # sizes must be multiples of the model's step
             size_spin.show()
         size_label.set_mnemonic_widget(width_spin)
-        size_times = Gtk.Label(label="\u00d7")
-        size_times.show()
         size_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        for widget in (width_spin, size_times, height_spin):
-            size_box.pack_start(widget, False, False, 0)
+        # "H" is taken by Help, so Height uses Alt+E.
+        for text, size_spin in ((_("_Width"), width_spin), (_("H_eight"), height_spin)):
+            part_label = Gtk.Label.new_with_mnemonic(text)
+            part_label.set_mnemonic_widget(size_spin)
+            if size_spin is height_spin:
+                part_label.set_margin_start(12)  # separate the two pairs
+            part_label.show()
+            size_box.pack_start(part_label, False, False, 0)
+            size_box.pack_start(size_spin, False, False, 0)
 
         adv_power_mode_label = Gtk.Label.new_with_mnemonic(_("_Power Mode"))
         adv_power_mode_combo = GimpUi.prop_string_combo_box_new(
