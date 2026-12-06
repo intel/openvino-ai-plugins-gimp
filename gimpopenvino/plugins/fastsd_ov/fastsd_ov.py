@@ -505,9 +505,8 @@ class FastSDPlugin(Gimp.PlugIn):
             if "NPU" in devices:
                 devices.remove("NPU")
             if (
-                "int8" in model_name.lower()
-                or model_name == "rupeshs/sana-sprint-0.6b-openvino-int4"
-            ):
+                "int8" in model_name.lower() and "iris" not in model_name.lower()
+            ) or model_name == "rupeshs/sana-sprint-0.6b-openvino-int4":
                 devices = [device for device in devices if not device.startswith("GPU")]
             for device_name in devices:
                 self.device_combo.append_text(device_name)
