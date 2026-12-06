@@ -26,8 +26,9 @@
     * rupeshs/sd15-lcm-square-openvino-int8
     * OpenVINO/FLUX.1-schnell-int4-ov
     * rupeshs/sana-sprint-0.6b-openvino-int4
-    
-
+    * rupeshs/flux2-klein-4b-int4-ov
+    * rupeshs/flux3-image-klein-int4-ov
+    * rupeshs/iris-3b-int8-ov
 
 # Objectives
 1. Provides a set of OpenVINO™ based plugins that add AI features to GIMP. 
