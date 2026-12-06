@@ -203,6 +203,8 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("-niter", "--iterations", type=int, default=20, help="Num inference steps.")
     g.add_argument("-si", "--save_image", action="store_true", help="Save output image(s).")
     g.add_argument("-n", "--num_images", type=int, default=1, help="Number of images to generate.")
+    g.add_argument("-W", "--width", type=int, default=512, help="Output image width (FastSD models only).")
+    g.add_argument("-H", "--height", type=int, default=512, help="Output image height (FastSD models only).")
     g.add_argument("-g", "--guidance_scale", type=float, default=7.5, help="Guidance scale.")
     g.add_argument("-pm", "--power_mode", type=str, default="best performance", help="Power mode key in config.json.")
     g.add_argument("-pp", "--prompt", type=str, default="a portrait of an old coal miner in 19th century, beautiful painting with highly detailed face by greg rutkowski and magali villanueve", help="Positive prompt.")
@@ -373,6 +375,8 @@ def main() -> int:
             args.guidance_scale = 1.0
     else:
         log.info("Initializing FastSD engine...")
+    if not use_fastsd and (args.width != 512 or args.height != 512):
+        log.info("Note: --width/--height are only applied to FastSD models; ignoring for %s.", model_name_key)
 
     prompt = args.prompt
     negative_prompt = args.neg_prompt
@@ -405,6 +409,8 @@ def main() -> int:
         log.info("guidance_scale: %s", guidance_scale)
         log.info("strength: %s", strength)
         log.info("init_image: %s", init_image_path)
+        if use_fastsd:
+            log.info("size: %sx%s", args.width, args.height)
 
         # Seed policy: honor --seed for the first image only
         if args.seed is not None and i == 0:
@@ -418,12 +424,11 @@ def main() -> int:
 
         # Dispatch by model
         if use_fastsd:
-            # FastSD currently fixed to 512x512
             output = engine(
                 prompt=prompt,
                 negative_prompt=None,
-                height=512,
-                width=512,
+                height=args.height,
+                width=args.width,
                 num_inference_steps=num_infer_steps,
                 guidance_scale=guidance_scale,
                 seed=ran_seed,
