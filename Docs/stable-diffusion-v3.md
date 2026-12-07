@@ -74,7 +74,7 @@ optimum-cli export openvino --model tensorart/stable-diffusion-3.5-medium-turbo 
 
 ### Model Installation
 
-Reopen the Image Generation dialog after the export completes. The plugin recognizes these directories by their GenAI export; you do not need to create `install_info.json`. See [Adding a GenAI image model](./GIMP_StableDiffusion_Usage.md#adding-a-genai-image-model) for using other export directories.
+Reopen the Image Generation dialog after the export completes. The plugin recognizes these directories by their GenAI export; you do not need to create `install_info.json`. See [Adding a GenAI image model](./GIMP_ImageGeneration_Usage.md#adding-a-genai-image-model) for using other export directories.
 
 Verify that the copied files and directory structure looks as follows:
 

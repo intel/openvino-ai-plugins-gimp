@@ -114,7 +114,7 @@ To add models for **Image Generation** at any time, run the model downloader aga
 ```sh
 $HOME/GIMP/gimpenv3/bin/python3 $HOME/GIMP/openvino-ai-plugins-gimp/model_setup.py
 ```
-Models are stored in `~/openvino-ai-plugins-gimp/weights`, separate from the Git checkout, and are kept when you update or reinstall the plugins. To change the model base directory, set `GIMP_OPENVINO_MODELS_PATH` before installation and use the same value when running the downloader or starting GIMP. See the [Image Generation guide](./GIMP_StableDiffusion_Usage.md#install-image-generation-models) for the FLUX, Qwen-Image and Z-Image-Turbo downloads and their disk requirements.
+Models are stored in `~/openvino-ai-plugins-gimp/weights`, separate from the Git checkout, and are kept when you update or reinstall the plugins. To change the model base directory, set `GIMP_OPENVINO_MODELS_PATH` before installation and use the same value when running the downloader or starting GIMP. See the [Image Generation guide](./GIMP_ImageGeneration_Usage.md#install-image-generation-models) for the FLUX, Qwen-Image and Z-Image-Turbo downloads and their disk requirements.
 
 ### Start GIMP
 A GIMP built from source in `/usr/local` needs these environment variables **every time it starts**, so put them in a small launcher script:

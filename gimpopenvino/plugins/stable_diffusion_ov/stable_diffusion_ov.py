@@ -32,7 +32,8 @@ PORT = 65432  # The port used by the server
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","openvino_utils")])
 from plugin_utils import *
 from model_management_window import ModelManagementWindow
-from tools.tools_utils import base_model_dir, config_path_dir, SDOptionCache, start_model_server
+from tools.tools_utils import (base_model_dir, config_path_dir, SDOptionCache, start_model_server,
+    server_log_path, show_server_console)
 
 _ = gettext.gettext
 image_paths = {
@@ -43,6 +44,76 @@ image_paths = {
         os.path.dirname(os.path.realpath(__file__)), "..", "openvino_utils", "images", "error_icon.png"
     ),
 }
+
+# Generation settings are stored on each generated layer as a persistent parasite,
+# so they live with the image in memory and are saved inside XCF files.
+GENERATION_PARASITE = "openvino-sd-params"
+GENERATION_KEYS = ("model_name", "prompt", "negative_prompt", "seed", "num_infer_steps",
+                   "guidance_scale", "strength", "src_width", "src_height", "power_mode",
+                   "initial_image")
+INIT_LAYER_IMAGE = "layer_init_image.png"
+
+
+def _ascii_bytes(text):
+    # Parasite data is kept ASCII-only so it is valid whether the binding treats
+    # the buffer as signed or unsigned bytes.
+    return list(text.encode("ascii", "backslashreplace"))
+
+
+def store_generation_params(image, layer, sd_data, plugin_version):
+    params = {key: sd_data.get(key) for key in GENERATION_KEYS}
+    params["plugin_version"] = plugin_version
+    try:
+        blob = json.dumps(params)  # ensure_ascii keeps non-ASCII prompts round-trippable
+        layer.attach_parasite(
+            Gimp.Parasite.new(GENERATION_PARASITE, Gimp.PARASITE_PERSISTENT, _ascii_bytes(blob)))
+    except Exception as e:
+        print(f"Could not store generation settings on the layer: {e}")
+
+    # Human-readable copy in Image > Image Properties > Comment (also exportable to PNG/JPEG).
+    comment = "\n".join(f"{key}: {value}" for key, value in params.items()
+                        if value not in (None, ""))
+    try:
+        image.attach_parasite(
+            Gimp.Parasite.new("gimp-comment", Gimp.PARASITE_PERSISTENT, _ascii_bytes(comment) + [0]))
+    except Exception as e:
+        print(f"Could not store the image comment: {e}")
+
+
+def read_generation_params(drawable):
+    try:
+        parasite = drawable.get_parasite(GENERATION_PARASITE)
+        if parasite is None:
+            return None
+        data = parasite.get_data()
+        if isinstance(data, tuple):
+            data = data[0]
+        params = json.loads(bytes(b & 0xFF for b in data).decode("ascii"))
+        return params if isinstance(params, dict) else None
+    except Exception as e:
+        print(f"Could not read generation settings: {e}")
+        return None
+
+
+def find_generation_params(image, drawables):
+    """Settings recorded on the selected layer, or None if there are none."""
+    if not image:
+        return None
+    if drawables is None:
+        drawables = []
+    elif not isinstance(drawables, (list, tuple)):
+        drawables = [drawables]
+    candidates = list(drawables)
+    if not candidates:
+        try:
+            candidates = list(image.get_selected_layers())
+        except Exception:
+            candidates = []
+    for drawable in candidates:
+        params = read_generation_params(drawable)
+        if params:
+            return params
+    return None
 
 
 class StringEnum:
@@ -191,6 +262,9 @@ class SDRunner:
             copy.set_name(set_name)
             copy.set_mode(Gimp.LayerMode.NORMAL_LEGACY)  # DIFFERENCE_LEGACY
             image_new.insert_layer(copy, None, -1)
+            # sd_data now holds the settings the server used, including the actual seed.
+            store_generation_params(image_new, copy, self.sd_data,
+                                    config_path_output.get("plugin_version"))
 
             Gimp.displays_flush()
             if image:
@@ -261,8 +335,8 @@ def async_load_models(python_path, server_path, model_name, supported_devices, d
             s.listen()
             s.settimeout(1.0)
             size_args = [str(size[0]), str(size[1])] if size else []
-            process = start_model_server([python_path, server_path, model_name, str(supported_devices),
-                                          device_power_mode, *size_args],
+            process = start_model_server([python_path, server_path, model_name,
+                                          str(supported_devices), device_power_mode, *size_args],
                                          "stable_diffusion_server.log",
                                          close_fds=True)
             while True:
@@ -422,7 +496,8 @@ def run(procedure, run_mode, image, layer, config, data):
         seed = Gtk.Entry.new()
         seed.set_width_chars(40)
         seed.set_placeholder_text(_("If left blank, random seed will be set.."))
-        seed.set_buffer(Gtk.EntryBuffer.new(sd_option_cache.get("seed"), -1))
+        cached_seed = sd_option_cache.get("seed")
+        seed.set_buffer(Gtk.EntryBuffer.new(None if cached_seed is None else str(cached_seed), -1))
         seed_text = _("Seed")
         seed_label = Gtk.Label(label=seed_text)
 
@@ -708,6 +783,67 @@ def run(procedure, run_mode, image, layer, config, data):
         width_spin.connect("value-changed", refresh_controls)
         height_spin.connect("value-changed", refresh_controls)
 
+        # Fill the dialog from the settings recorded on the selected layer, if it has any.
+        # With no image, no selected layer, or a layer without settings, keep the cached settings.
+        def apply_generation_params(params):
+            notes = []
+            adv_checkbox.set_active(True)  # seed and steps are only used in advanced mode
+            model_id = params.get("model_name")
+            if model_id in specs:
+                model_combo.set_active(model_id)
+            else:
+                notes.append(_("Model '{}' is not installed or does not fit this image "
+                               "(inpainting models need a layer with a mask).").format(model_id))
+            refresh_controls()  # applies model defaults first; recorded values override them below
+
+            if specs.get(model_id, {}).get("size_configurable"):
+                if params.get("src_width") and params.get("src_height"):
+                    width_spin.set_value(int(params["src_width"]))
+                    height_spin.set_value(int(params["src_height"]))
+            if params.get("num_infer_steps") is not None:
+                steps_spin.set_value(int(params["num_infer_steps"]))
+            if params.get("guidance_scale") is not None:
+                gscale_spin.set_value(float(params["guidance_scale"]))
+            if params.get("strength") is not None:
+                spin.set_value(float(params["strength"]))
+            num_images_spin.set_value(1)
+            prompt_text.set_text(params.get("prompt") or "")
+            negative_prompt_text.set_text(params.get("negative_prompt") or "")
+            seed.set_text("" if params.get("seed") is None else str(params["seed"]))
+            mode = (params.get("power_mode") or "").lower()
+            match = next((m for m in supported_modes if m.lower() == mode), None)
+            if match:
+                adv_power_mode_combo.set_active(match)
+
+            init_image = params.get("initial_image")
+            if init_image:
+                if os.path.basename(init_image) == INIT_LAYER_IMAGE:
+                    # Not re-enabled automatically: the canvas now holds the generated image.
+                    notes.append(_("It was generated from a canvas layer; run from the original "
+                                   "image to use the same initial image."))
+                elif os.path.isfile(init_image):
+                    file_entry.set_text(init_image)
+                    initialImage_checkbox.set_active(True)
+                else:
+                    notes.append(_("Its initial image is no longer available: {}").format(init_image))
+            refresh_controls()
+            return notes
+
+        generation_params = find_generation_params(image, layer)
+        if generation_params:
+            try:
+                notes = apply_generation_params(generation_params)
+            except Exception as e:  # a damaged record must not stop the dialog from opening
+                print(f"Could not apply the layer's generation settings: {e}")
+                notes = None
+            if notes is not None:
+                params_label = Gtk.Label(label=" ".join(
+                    [_("Settings loaded from the selected layer.")] + notes))
+                params_label.set_line_wrap(True)
+                params_label.set_xalign(0.0)
+                grid.attach(params_label, 0, 13, 4, 1)
+                params_label.show()
+
         # Wait for user to click
         dialog.show()
 
@@ -837,7 +973,11 @@ def run(procedure, run_mode, image, layer, config, data):
                                                     width=load_size[0], height=load_size[1])
                         sd_option_cache.set("model_settings", settings)
                 else:
-                    show_dialog(_("Could not load the model. Check the inference console for details."),
+                    if sys.platform == "win32" and not show_server_console():
+                        details = _("See {} for details.").format(server_log_path("stable_diffusion_server.log"))
+                    else:
+                        details = _("Check the inference console for details.")
+                    show_dialog(_("Could not load the model.") + " " + details,
                                 _("Model load failed"), "error", image_paths)
                 sd_option_cache.save()
                 refresh_controls()

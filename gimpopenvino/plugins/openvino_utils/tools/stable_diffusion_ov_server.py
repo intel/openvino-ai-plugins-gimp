@@ -438,6 +438,9 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
                 src_height, src_width, _ = output.shape
 
             options.set("model_name", model_name)
+            # Report the seed actually used (including a randomly chosen one) so the
+            # plug-in can record it with the generated layer.
+            options.set("seed", int(seed))
             options.set("src_height",src_height)
             options.set("src_width", src_width)
             options.set("inference_status", "success")

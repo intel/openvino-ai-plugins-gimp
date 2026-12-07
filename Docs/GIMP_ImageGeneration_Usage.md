@@ -86,7 +86,7 @@ The first load at a new size compiles the model for that size, which takes longe
 
 Contributors using Copilot can ask it to **use the `add-genai-model` skill** with a Hugging Face URL or local export path. The [skill](../.github/skills/add-genai-model/SKILL.md) walks through checking the source, adding a catalog entry if needed, and testing generation.
 
-**Already have an OpenVINO export?** Place the entire exported folder under your configured `weights` directory, for example `weights/stable-diffusion-ov/my-model/`. Keep `model_index.json`, the scheduler, tokenizers and component IR files together. Reopen the Stable Diffusion dialog. No catalog entry or `install_info.json` is needed. A raw Diffusers checkout, a standalone `.safetensors` file, or an export the installed OpenVINO GenAI cannot open is not a runnable model. Inpainting entries appear when the active layer has a mask.
+**Already have an OpenVINO export?** Place the entire exported folder under your configured `weights` directory, for example `weights/stable-diffusion-ov/my-model/`. Keep `model_index.json`, the scheduler, tokenizers and component IR files together. Reopen the Image Generation dialog. No catalog entry or `install_info.json` is needed. A raw Diffusers checkout, a standalone `.safetensors` file, or an export the installed OpenVINO GenAI cannot open is not a runnable model. Inpainting entries appear when the active layer has a mask.
 
 **To offer a model in the installer**, add one entry to [genai_models.json](../gimpopenvino/plugins/openvino_utils/tools/genai_models.json). For example:
 
@@ -136,3 +136,34 @@ Follow these steps to run the Stable Diffusion 1.5 INT8A16 model. For other work
     >   - Balanced
     > - If you wish to generate more images in single run, please modify the Number of Images section.
 
+## Regenerate an image
+
+Each image you generate opens as a new image whose layer is named **Image Generation - _seed_**. The layer also records the settings that produced it:
+
+- Model
+- Prompt and negative prompt
+- Seed, including a randomly chosen one
+- Inference steps and guidance scale
+- Strength and initial image
+- Output size and power mode
+- Plug-in version
+
+The settings are stored with the layer as soon as it is created, before you save. Save as `.xcf` to keep them with the file. PNG and JPEG files do not keep layer data.
+
+To generate the same image again:
+
+1. Select the generated layer.
+2. Open **Layer → OpenVINO-AI-Plugins → Image Generation**. The dialog fills in the recorded settings, turns on **Advanced Settings** so the seed and steps are used, and sets **Number of Images** to 1. A message at the bottom of the dialog confirms that settings were loaded from the layer, and notes anything it could not restore.
+3. Click **Load Models** if a different model is loaded, then click **Generate**.
+
+You can also change the prompt or another setting before you click **Generate**, to make a variation that keeps the same seed.
+
+If no layer is selected, or the selected layer has no recorded settings, the dialog opens with your last-used settings as usual. Layers generated with older versions of the plug-in have no recorded settings.
+
+The same settings also appear as text in **Image → Image Properties → Comment**. This comment can be included when you export: check **Save comment** in the PNG or JPEG export dialog. Non-ASCII characters in the prompt appear as escape codes there, for example `caf\xe9`. The settings recorded on the layer keep the prompt exactly.
+
+>**Notes:**
+> - An identical image needs the same model files, device and OpenVINO version. CPU and GPU results can differ slightly.
+> - The original image and mask used for inpainting are not stored. Inpainting models only appear for a layer with a mask, so open the original image, add the same mask, and copy the prompt and seed from the generated image's comment.
+> - An initial image chosen from a file is restored if the file still exists. An initial image taken from a canvas layer is not stored, so run from the original image to use it again.
+> - This applies to the **Image Generation** plug-in. FastSD does not record settings.
