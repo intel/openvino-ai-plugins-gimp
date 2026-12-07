@@ -117,7 +117,7 @@ deactivate
 
 # Copy to GIMP plugin dir
 echo "Installing plugin in $PLUGIN_DIR"
-for d in openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov; do
+for d in openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov ai_chat_ov; do
     mkdir -p "$PLUGIN_DIR/$d"
     rsync -a gimpenv3/lib/python*/site-packages/gimpopenvino/plugins/"$d" "$PLUGIN_DIR/." || fail "Could not copy the $d plugin to $PLUGIN_DIR"
 done
