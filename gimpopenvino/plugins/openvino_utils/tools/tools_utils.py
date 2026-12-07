@@ -81,6 +81,8 @@ class SDOptionCache:
             guidance_scale=7.5,
             guidance_scale_turbo=0.5,
             model_name="",
+            model_settings={},
+            loaded_profile=None,
             advanced_setting=False,
             power_mode="best power efficiency",
             initial_image=None,

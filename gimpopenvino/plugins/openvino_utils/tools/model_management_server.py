@@ -13,7 +13,7 @@ sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "open
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","openvino_utils","tools")])
 
 from gimpopenvino.plugins.openvino_utils.tools.tools_utils import get_weight_path
-from model_manager import ModelManager
+from gimpopenvino.plugins.openvino_utils.tools.model_manager import ModelManager
 
 HOST = "127.0.0.1"  # Standard loopback interface address (localhost)
 PORT = 65434  # Port to listen on (stable_diffusion_ov_server uses port 65432 &  65433)
@@ -34,6 +34,11 @@ def run_connection_routine(model_manager, conn):
                 continue
 
             # request to get the details and state of all supported models
+            if data == b"get_all_model_details_v2":
+                payload = json.dumps(model_manager.get_all_model_details()).encode("utf-8")
+                conn.sendall(len(payload).to_bytes(4, "big") + payload)
+                continue
+
             if data.decode() == "get_all_model_details":
 
                 # get the list of installed models, and installable model details.
@@ -68,23 +73,11 @@ def run_connection_routine(model_manager, conn):
                #TODO: Need a timeout here.
                model_id = conn.recv(1024).decode()
 
-               if model_id not in model_manager.model_install_status:
-
-                   # add it to the dictionary here (instead of in model_manager.install_model).
-                   # This will guarantee that it is present in the dictionary before sending the ack,
-                   #  and avoiding a potential race condition where the GIMP UI side asks for the status
-                   #  before the thread spawns.
-                   model_manager.model_install_status[model_id] = {"status": "Preparing to install..", "percent": 0.0}
-
-                   #Run the install on another thread. This allows the server to service other requests
-                   # while the install is taking place.
-                   install_thread = threading.Thread(target=model_manager.install_model, args=(model_id,))
-                   install_thread.start()
-               else:
+               started = model_manager.start_install(model_id)
+               if not started:
                    print(model_id, "is already currently installing!")
 
-               #send ack
-               conn.sendall(data)
+               conn.sendall(b"started" if started else b"already_installing")
 
                continue
 
@@ -94,31 +87,19 @@ def run_connection_routine(model_manager, conn):
                 # send ack
                 conn.sendall(data)
 
-                # make a copy of this so that the number of entries doesn't change while we're
-                #  in this routine.
-                model_install_status = model_manager.model_install_status.copy()
-
                 # Get the model-id that we are interested in.
                 data = conn.recv(1024)
                 model_id = data.decode()
 
-                if model_id in model_install_status:
-                    details = model_install_status[model_id]
+                details = model_manager.get_install_status(model_id)
 
-                    status = details["status"]
-                    perc = details["percent"]
-                else:
-                    # the model_id is not found in the installer map... set status to "done" / 100.0
-                    # TODO: What about failure cases?
-                    status = "done"
-                    perc = 100.0
-
-                # first, send the status
-                conn.sendall(bytes(status, 'utf-8'))
+                conn.sendall(details["state"].encode("utf-8"))
                 data = conn.recv(1024) # <- get ack
 
-                # then, send the send the percent
-                conn.sendall(bytes(str(perc), 'utf-8'))
+                conn.sendall(details["status"].encode("utf-8"))
+                data = conn.recv(1024) # <- get ack
+
+                conn.sendall(str(details["percent"]).encode("utf-8"))
                 data = conn.recv(1024) # <- get ack
 
                 continue
@@ -132,14 +113,19 @@ def run_connection_routine(model_manager, conn):
                 model_id = data.decode()
 
                 summary, details = model_manager.get_error_details(model_id)
+                details_bytes = details.encode("utf-8")
 
                 # first, send the summary
                 conn.sendall(bytes(summary, 'utf-8'))
                 data = conn.recv(1024) # <- get ack
 
-                # then, send the send the details
-                conn.sendall(bytes(details, 'utf-8'))
+                # Send the byte length first so the client can read the complete
+                # traceback instead of assuming it fits into one recv().
+                conn.sendall(str(len(details_bytes)).encode("utf-8"))
                 data = conn.recv(1024) # <- get ack
+
+                conn.sendall(details_bytes)
+                conn.recv(1024) # <- get ack
 
 
                 continue
@@ -155,7 +141,9 @@ def run_connection_routine(model_manager, conn):
                 #send ack
                 conn.sendall(data)
 
-                model_manager.cancel_install(model_id)
+                cancelled = model_manager.cancel_install(model_id)
+                if not cancelled:
+                    print(model_id, "does not have an active installation to cancel.")
 
                 continue
 

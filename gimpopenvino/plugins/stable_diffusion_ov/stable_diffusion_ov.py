@@ -4,7 +4,7 @@
 
 # coding: utf-8
 """
-Perform Stable-diffusion on the current layer.
+Generate an image using a prompt and, for supported models, the current layer.
 """
 
 import gi
@@ -12,7 +12,8 @@ import gi
 gi.require_version("Gimp", "3.0")
 gi.require_version("GimpUi", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gimp, GimpUi, GObject, GLib, Gio, Gtk
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gimp, GimpUi, GObject, GLib, Gio, Gtk, Gdk
 import gettext
 import subprocess
 import json
@@ -114,6 +115,7 @@ class SDDialogResponse(IntEnum):
     LoadModelComplete = 777
     RunInferenceComplete = 778
     ProgressUpdate = 779
+    LoadModelFailed = 780
 
 def check_files_exist(dir_path, files):
     return all(os.path.isfile(Path(dir_path) / file) for file in files)
@@ -185,7 +187,7 @@ class SDRunner:
             result_layer = result.get_layers()[0]
             
             copy = Gimp.Layer.new_from_drawable(result_layer, image_new)
-            set_name = "Stable Diffusion -" + str(self.sd_data.get("seed"))
+            set_name = _("Image Generation") + " - " + str(self.sd_data.get("seed"))
             copy.set_name(set_name)
             copy.set_mode(Gimp.LayerMode.NORMAL_LEGACY)  # DIFFERENCE_LEGACY
             image_new.insert_layer(copy, None, -1)
@@ -217,70 +219,79 @@ class SDRunner:
 
             return procedure.new_return_values(Gimp.PDBStatusType.SUCCESS, GLib.Error())
 
-def is_server_running():
-    HOST = "127.0.0.1"  # The server's hostname or IP address
-    PORT = 65432  # The port used by the server
-
+def current_server_model():
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.1) # <- set connection timeout to 100 ms (default is a few seconds)
-            s.connect((HOST, PORT))
-            s.sendall(b"ping")
-            data = s.recv(1024)
-            if data.decode() == "ping":
-                return True
-    except:
-        return False
+        with socket.create_connection((HOST, PORT), timeout=0.25) as s:
+            s.sendall(b"model_name")
+            return s.recv(1024).decode()
+    except OSError:
+        return None
 
-    return False
+def wait_for_model_load(dialog, progress_bar):
+    # The server reports readiness, not a compilation percentage.
+    def pulse():
+        progress_bar.pulse()
+        return GLib.SOURCE_CONTINUE
 
-def async_load_models(python_path, server_path, model_name, supported_devices, device_power_mode, show_console, dialog):
+    progress_bar.show()
+    pulse()
+    timer = GLib.timeout_add(100, pulse)
+    try:
+        return dialog.run()
+    finally:
+        GLib.source_remove(timer)
+        progress_bar.set_fraction(0.0)
+        progress_bar.hide()
+
+def async_load_models(python_path, server_path, model_name, supported_devices, device_power_mode, show_console, dialog,
+                      size=None):
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.connect((HOST, PORT))
         s.sendall(b"kill")
 
-        print("stable-diffusion model server killed")
+        print("Image Generation model server stopped")
     except:
-        print("No stable-diffusion model server found to kill")
+        print("No Image Generation model server found to stop")
 
-    process = start_model_server([python_path,
-                                  server_path,
-                                  model_name,
-                                  str(supported_devices),
-                                  device_power_mode],
-                                 "stable_diffusion_server.log",
-                                 close_fds=True)
-
-
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind((HOST, 65433))
-        s.listen()
-        while True:
-            conn, addr = s.accept()
-            with conn:
-                while True:
-                    data = conn.recv(1024)
-                    if data.decode() == "Ready":
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((HOST, 65433))
+            s.listen()
+            s.settimeout(1.0)
+            size_args = [str(size[0]), str(size[1])] if size else []
+            process = start_model_server([python_path, server_path, model_name, str(supported_devices),
+                                          device_power_mode, *size_args],
+                                         "stable_diffusion_server.log",
+                                         close_fds=True)
+            while True:
+                try:
+                    conn, addr = s.accept()
+                except socket.timeout:
+                    if process.poll() is not None:
+                        GLib.idle_add(dialog.response, SDDialogResponse.LoadModelFailed)
+                        return
+                    continue
+                with conn:
+                    if conn.recv(1024) == b"Ready":
                         break
-                break
+    except OSError as error:
+        print(f"Could not start the model server for {model_name}: {error}", file=sys.stderr)
+        GLib.idle_add(dialog.response, SDDialogResponse.LoadModelFailed)
+        return
 
-    dialog.response(SDDialogResponse.LoadModelComplete)
+    GLib.idle_add(dialog.response, SDDialogResponse.LoadModelComplete)
 
 def async_sd_run_func(runner, dialog,num_images):
-    print("Running SD async")
+    print("Running Image Generation")
     for i in range(num_images):
         if i != 0:
             runner.seed = None
         runner.run(dialog)
         i += 1
-    print("async SD done")
+    print("Image Generation complete")
     dialog.response(SDDialogResponse.RunInferenceComplete)
-
-def on_toggled(widget, dialog):
-    dialog.response(800)
-
 
 #
 # This is what brings up the UI
@@ -293,7 +304,6 @@ def run(procedure, run_mode, image, layer, config, data):
 
         python_path = config_path_output["python_path"]
         plugin_version = config_path_output["plugin_version"]
-        npu_arch = config_path_output["npu_architecture_version"]
 
         client = "test-client.py"
         config_path_output["plugin_path"] = os.path.join(
@@ -356,9 +366,9 @@ def run(procedure, run_mode, image, layer, config, data):
         use_header_bar = Gtk.Settings.get_default().get_property(
             "gtk-dialogs-use-header"
         )
-        title_bar_label =  "Stable Diffusion : " +  plugin_version 
+        title_bar_label = _("Image Generation") + " : " + plugin_version
 
-        dialog = GimpUi.Dialog(use_header_bar=use_header_bar, title=_(title_bar_label))
+        dialog = GimpUi.Dialog(use_header_bar=use_header_bar, title=title_bar_label)
         dialog.add_button("_Help", Gtk.ResponseType.HELP)
         dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
         load_model_button = dialog.add_button("_Load Models", Gtk.ResponseType.APPLY)
@@ -400,14 +410,6 @@ def run(procedure, run_mode, image, layer, config, data):
         )
         steps_spin.set_value(int(sd_option_cache.get("num_infer_steps")))
 
-        #number of steps
-        steps_label_turbo = Gtk.Label.new_with_mnemonic(_("_Number of Inference steps"))
-        steps_spin_turbo = GimpUi.prop_spin_button_new(
-            config, "num_infer_steps_turbo", step_increment=1, page_increment=0.1, digits=0
-        )
-       
-        steps_spin_turbo.set_value(int(sd_option_cache.get("num_infer_steps_turbo")))        
-
         # guidance_scale parameter
         gscale_label = Gtk.Label.new_with_mnemonic(_("_Guidance Scale"))
         gscale_spin = GimpUi.prop_spin_button_new(
@@ -415,13 +417,6 @@ def run(procedure, run_mode, image, layer, config, data):
         )
         gscale_spin.set_value(float(sd_option_cache.get("guidance_scale")))
 
-
-        # guidance_scale parameter for SDXL Turbo & SD3 Turbo
-        gscale_label_turbo = Gtk.Label.new_with_mnemonic(_("_Guidance Scale Turbo"))
-        gscale_spin_turbo = GimpUi.prop_spin_button_new(
-            config, "guidance_scale_turbo", step_increment=0.1, page_increment=0.1, digits=1
-        )
-        gscale_spin_turbo.set_value(float(sd_option_cache.get("guidance_scale_turbo")))
 
         # seed
         seed = Gtk.Entry.new()
@@ -432,15 +427,36 @@ def run(procedure, run_mode, image, layer, config, data):
         seed_label = Gtk.Label(label=seed_text)
 
 
+        # Output size, for models that can generate at any size (spec "size_configurable").
+        size_label = Gtk.Label.new_with_mnemonic(_("Image Si_ze"))
+        width_spin = Gtk.SpinButton.new_with_range(256, 2048, 16)
+        height_spin = Gtk.SpinButton.new_with_range(256, 2048, 16)
+        for size_spin in (width_spin, height_spin):
+            size_spin.set_numeric(True)
+            size_spin.set_snap_to_ticks(True)  # sizes must be multiples of the model's step
+            size_spin.show()
+        size_label.set_mnemonic_widget(width_spin)
+        size_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        size_box.set_halign(Gtk.Align.CENTER)  # centred under the prompt box, which shares its column
+        # "H" is taken by Help, so Height uses Alt+E.
+        for text, size_spin in ((_("_Width"), width_spin), (_("H_eight"), height_spin)):
+            part_label = Gtk.Label.new_with_mnemonic(text)
+            part_label.set_mnemonic_widget(size_spin)
+            if size_spin is height_spin:
+                part_label.set_margin_start(12)  # separate the two pairs
+            part_label.show()
+            size_box.pack_start(part_label, False, False, 0)
+            size_box.pack_start(size_spin, False, False, 0)
+
         adv_power_mode_label = Gtk.Label.new_with_mnemonic(_("_Power Mode"))
         adv_power_mode_combo = GimpUi.prop_string_combo_box_new(
             config, "power_mode", device_name_enum.get_tree_model(), 0, 1
         )
-        adv_power_mode_combo.set_active(sd_option_cache.get("power_mode"))
+        cached_mode = sd_option_cache.get("power_mode").lower()
+        adv_power_mode_combo.set_active(next((m for m in supported_modes if m.lower() == cached_mode), "Best performance"))
 
         adv_checkbox = GimpUi.prop_check_button_new(config, "advanced_setting",
                                                   _("_Advanced Settings                                                       "))
-        adv_checkbox.connect("toggled", on_toggled, dialog)
         adv_checkbox.show()
         adv_checkbox.set_active(True) if sd_option_cache.get("advanced_setting") == "True" else adv_checkbox.set_active(False) 
             
@@ -459,11 +475,11 @@ def run(procedure, run_mode, image, layer, config, data):
         invisible_label7 = Gtk.Label.new_with_mnemonic(_("_"))
         invisible_label8 = Gtk.Label.new_with_mnemonic(_("_"))
 
-        grid.attach(invisible_label4,0, 3, 1, 1)
-        grid.attach(invisible_label5,0, 4, 1, 1)
-        grid.attach(invisible_label6,0, 5, 1, 1)
-        grid.attach(invisible_label7,0, 6, 1, 1)
-        grid.attach(invisible_label8,0, 7, 1, 1)
+        grid.attach(invisible_label4,0, 4, 1, 1)
+        grid.attach(invisible_label5,0, 5, 1, 1)
+        grid.attach(invisible_label6,0, 6, 1, 1)
+        grid.attach(invisible_label7,0, 7, 1, 1)
+        grid.attach(invisible_label8,0, 8, 1, 1)
 
         invisible_label4.show()
         invisible_label5.show()
@@ -471,129 +487,13 @@ def run(procedure, run_mode, image, layer, config, data):
         invisible_label7.show()
         invisible_label8.show()
 
-        def power_modes_supported(model_name):
-            if "sd_1.5_square" in model_name or "int8" in model_name: 
-                
-                return True
-            
-            elif model_name in ("sdxl_turbo_square","sd_3.5_med_turbo_square", "sdxl_base_1.0_square", "sd_3.0_med_diffuser_square") and npu_arch != "3720":
-                
-                return True
-            
-            return False
-
-        def remove_all_advanced_widgets():
-            sd_option_cache.set("advanced_setting","False")
-            grid.remove(gscale_label)
-            gscale_label.hide()
-            grid.remove(gscale_spin)
-            gscale_spin.hide()
-
-            grid.remove(gscale_label_turbo)
-            gscale_label_turbo.hide()
-            grid.remove(gscale_spin_turbo)
-            gscale_spin_turbo.hide()
-
-            grid.remove(steps_label)
-            steps_label.hide()
-            grid.remove(steps_spin)
-            steps_spin.hide()
-
-            grid.remove(steps_label_turbo)
-            steps_label_turbo.hide()
-            grid.remove(steps_spin_turbo)
-            steps_spin_turbo.hide()
-
-            
-
-            grid.remove(num_images_label)
-            num_images_label.hide()
-            grid.remove(num_images_spin)
-            num_images_spin.hide()
-
-
-            grid.remove(seed)
-            seed.hide()
-
-            grid.remove(seed_label)
-            seed_label.hide()
-
-            grid.remove(adv_power_mode_label)
-            adv_power_mode_label.hide()
-            grid.remove(adv_power_mode_combo)
-            adv_power_mode_combo.hide()
-
-            invisible_label4.show()
-            invisible_label5.show()
-            invisible_label6.show()
-            invisible_label7.show()
-            invisible_label8.show()
-            
-
-        def populate_advanced_settings():
-            sd_option_cache.set("advanced_setting","True")
-            grid.attach(num_images_label, 0, 3, 1, 1)
-            grid.attach(num_images_spin, 1, 3, 1, 1)
-
-            grid.attach(steps_label, 0, 4, 1, 1)
-            grid.attach(steps_spin, 1, 4, 1, 1)
-
-            grid.attach(steps_label_turbo, 0, 4, 1, 1)
-            grid.attach(steps_spin_turbo, 1, 4, 1, 1)            
-
-            grid.attach(gscale_label, 0, 5, 1, 1)
-            grid.attach(gscale_spin, 1, 5, 1, 1)
-
-            grid.attach(gscale_label_turbo, 0, 5, 1, 1)
-            grid.attach(gscale_spin_turbo, 1, 5, 1, 1)
-
-            grid.attach(seed, 1, 6, 1, 1)
-            grid.attach(seed_label, 0, 6, 1, 1)
-
-            grid.attach(adv_power_mode_label, 0, 7, 1, 1)
-            grid.attach(adv_power_mode_combo, 1, 7, 1, 1)            
-            model_name = config.get_property("model_name")
-            if power_modes_supported(model_name):
-                adv_power_mode_label.show()
-                adv_power_mode_combo.show()
-            
-            if model_name in ("sdxl_turbo_square","sd_3.5_med_turbo_square"):
-                
-                gscale_label_turbo.show()
-                gscale_spin_turbo.show()  
-                steps_label_turbo.show()
-                steps_spin_turbo.show()
-
-            else:
-                steps_label.show()
-                steps_spin.show()                
-                gscale_label.show()
-                gscale_spin.show()
-
-          
-            seed_label.show()
-            seed.show()
-            num_images_label.show()
-            num_images_spin.show()
-
-            invisible_label4.hide()
-            invisible_label5.hide()
-            invisible_label6.hide()
-            invisible_label7.hide()
-            invisible_label8.hide()
-            
-
-        if adv_checkbox.get_active():
-            model_name = config.get_property("model_name")
-            populate_advanced_settings()
-            
-
         # Prompt text
         prompt_text = Gtk.Entry.new()
         grid.attach(prompt_text, 1, 1, 1, 1)
         prompt_text.set_width_chars(60)
 
         prompt_text.set_buffer(Gtk.EntryBuffer.new(sd_option_cache.get("prompt"), -1))
+        add_text_editor_on_double_click(prompt_text, _("Edit Prompt"), dialog)
         prompt_text.show()
 
         prompt_text_label = _("Enter text to generate image")
@@ -613,6 +513,7 @@ def run(procedure, run_mode, image, layer, config, data):
         grid.attach(negative_prompt_text, 1, 2, 1, 1)
         negative_prompt_text.set_width_chars(60)
         negative_prompt_text.set_buffer(Gtk.EntryBuffer.new(sd_option_cache.get("negative_prompt"), -1))
+        add_text_editor_on_double_click(negative_prompt_text, _("Edit Negative Prompt"), dialog)
         negative_prompt_text.show()
 
 
@@ -648,9 +549,6 @@ def run(procedure, run_mode, image, layer, config, data):
 
         # Initial_image strength parameter
         strength_label = Gtk.Label.new_with_mnemonic(_("_Strength of Initial Image"))
-        invisible_label1 = Gtk.Label.new_with_mnemonic(_("_"))
-        invisible_label2 = Gtk.Label.new_with_mnemonic(_("_"))
-        invisible_label3 = Gtk.Label.new_with_mnemonic(_("_"))
 
         spin = GimpUi.prop_spin_button_new(
             config, "strength", step_increment=0.1, page_increment=0.1, digits=1
@@ -660,53 +558,15 @@ def run(procedure, run_mode, image, layer, config, data):
                                     _("_Use Initial Image (Default: Selected layer in Canvas)"))
 
 
-        def populate_init_image_section():
-            grid.attach(file_chooser_button, 0, 8, 1, 1)
-            file_chooser_button.show()
-            grid.attach(file_entry, 1, 8, 1, 1)
-            file_entry.show()
-            grid.attach(strength_label, 0, 9, 1, 1)
-            strength_label.show()
-            grid.attach(spin, 1, 9, 1, 1)
-            spin.show()
-
-        if n_layers == 0 or n_layers == 1:
-            grid.attach(initialImage_checkbox, 3, 1, 1, 1)
-            if n_layers == 0:
-                initialImage_checkbox.set_sensitive(False)
-            initialImage_checkbox.show()
-            grid.attach(invisible_label1,1, 8, 1, 1)
-            grid.attach(invisible_label2,1, 9, 1, 1)
-            #grid.attach(invisible_label3,0, 10, 1, 1)
-            invisible_label1.show()
-            invisible_label2.show()
-            #invisible_label3.show()
-            if initialImage_checkbox.get_active():
-                populate_init_image_section()
-
-        def initImage_toggled(widget):
-            if initialImage_checkbox.get_active():
-                invisible_label1.hide()
-                invisible_label2.hide()
-                invisible_label3.hide()
-                populate_init_image_section()
-            else:
-                file_chooser_button.hide()
-                file_entry.hide()
-                strength_label.hide()
-                spin.hide()
-                grid.attach(invisible_label1,1, 8, 1, 1)
-                grid.attach(invisible_label2,1, 9, 1, 1)
-                #grid.attach(invisible_label3,0, 10, 1, 1)
-                invisible_label1.show()
-                invisible_label2.show()
-                #invisible_label3.show()
-
-        initialImage_checkbox.connect("toggled", initImage_toggled)
+        grid.attach(initialImage_checkbox, 3, 1, 1, 1)
+        grid.attach(file_chooser_button, 0, 9, 1, 1)
+        grid.attach(file_entry, 1, 9, 1, 1)
+        grid.attach(strength_label, 0, 10, 1, 1)
+        grid.attach(spin, 1, 10, 1, 1)
 
 
         # status label
-        sd_run_label = Gtk.Label(label="Running Stable Diffusion...")
+        sd_run_label = Gtk.Label(label="Running Image Generation...")
         grid.attach(sd_run_label, 1, 12, 1, 1)
 
         # spinner
@@ -722,161 +582,91 @@ def run(procedure, run_mode, image, layer, config, data):
 
         progress_bar = Gtk.ProgressBar()
         vbox.add(progress_bar)
-        progress_bar.show()
 
-        model_name = sd_option_cache.get("model_name",default=config.get_property("model_name"))
-        device_power_mode = "best performance"
-        if power_modes_supported(model_name):
-            
-                adv_power_mode_label.show()
-                adv_power_mode_combo.show()
-        else:
-                adv_power_mode_label.hide()
-                adv_power_mode_combo.hide()
-
-        if model_name in ("sd_1.5_square_lcm","sdxl_base_1.0_square","sdxl_turbo_square","sd_3.5_med_turbo_square"):
-            negative_prompt_label.hide()
-            negative_prompt_text.hide()
-            initialImage_checkbox.hide()
-
-        if model_name in ("sdxl_turbo_square","sd_3.5_med_turbo_square"):
-            gscale_label.hide()
-            gscale_spin.hide()
-            gscale_label_turbo.show()
-            gscale_spin_turbo.show()
-            steps_label.hide()
-            steps_spin.hide()   
-            steps_label_turbo.show()
-            steps_spin_turbo.show()
-         
-        else:
-
-            gscale_label_turbo.hide()
-            gscale_spin_turbo.hide() 
-            steps_label_turbo.hide()
-            steps_spin_turbo.hide()  
-                  
-
-
-        if "sd_3.0" in model_name:
-            initialImage_checkbox.hide()
-
-        if is_server_running():
-            run_button.set_sensitive(True)
-            if adv_checkbox.get_active() and power_modes_supported(model_name):
-                
-                device_power_mode = config.get_property("power_mode")
-
-
-        # called when model or device drop down lists are changed.
-        # The idea here is that we want to disable the run button
-        # if model / devices are changed from what is currently loaded.
-        def model_sensitive_combo_changed(widget):
-            device_power_mode_tmp = None
-            model_name_tmp = config.get_property("model_name")
-            # LCM model has no negative prompt
-            if model_name_tmp == "sd_1.5_square_lcm" or "sdxl" in model_name_tmp or "sd_3.5_med_turbo_square" in model_name_tmp:
-                negative_prompt_text.hide()
-                negative_prompt_label.hide()
-            else:
-                negative_prompt_text.show()
-                negative_prompt_label.show()
-
-            if model_name_tmp in ("sdxl_turbo_square","sd_3.5_med_turbo_square"):
-                gscale_label.hide()
-                gscale_spin.hide()
-                gscale_label_turbo.show()
-                gscale_spin_turbo.show()    
-                steps_label.hide()
-                steps_spin.hide()   
-                steps_label_turbo.show()
-                steps_spin_turbo.show()                            
-            else:
-
-                gscale_label_turbo.hide()
-                gscale_spin_turbo.hide() 
-                steps_label_turbo.hide()
-                steps_spin_turbo.hide()                
-                gscale_label.show()
-                gscale_spin.show()
-                steps_label.show()
-                steps_spin.show()   
-                
-
-
-            # default this to True, and some below conditions will set it to False.
-            initialImage_checkbox.set_sensitive(True)
-
-            if "sd_3.0" in model_name_tmp or "sd_1.5_square_lcm" in model_name_tmp or "sdxl" in model_name_tmp or "sd_3.0_med" in model_name_tmp or "sd_3.5_med" in model_name_tmp :
-                initialImage_checkbox.hide()
-            else:
-                initialImage_checkbox.show()
-
-            if "controlnet" in config.get_property("model_name"):
-                initialImage_checkbox.set_active(True)
-
-                #don't allow user to uncheck this for controlnet.
-                initialImage_checkbox.set_sensitive(False)
-            else:
-                initialImage_checkbox.set_active(False)
-
-            if n_layers == 0:
-                initialImage_checkbox.set_sensitive(False)
-                initialImage_checkbox.set_active(False)
-
-            if adv_checkbox.get_active():
-                if power_modes_supported(model_name_tmp):
-                    adv_power_mode_label.show()
-                    adv_power_mode_combo.show()
-                    device_power_mode_tmp = config.get_property("power_mode")
-                else:
-                    device_power_mode_tmp = device_power_mode
-                    adv_power_mode_label.hide()
-                    adv_power_mode_combo.hide()                  
-
-            if (model_name_tmp==model_name   and
-                device_power_mode_tmp==device_power_mode):
-                if is_server_running():
-                    run_button.set_sensitive(True)
-            else:
-                run_button.set_sensitive(False)
-
-        def model_combo_changed(widget):
-            remove_all_advanced_widgets()
-            if adv_checkbox.get_active():
-                populate_advanced_settings()
+        advanced_rows = ((num_images_label, num_images_spin), (steps_label, steps_spin),
+                         (gscale_label, gscale_spin), (seed_label, seed),
+                         (adv_power_mode_label, adv_power_mode_combo))
+        grid.attach(size_label, 0, 3, 1, 1)
+        grid.attach(size_box, 1, 3, 1, 1)
+        for row, (title, control) in enumerate(advanced_rows, start=4):
+            grid.attach(title, 0, row, 1, 1)
+            grid.attach(control, 1, row, 1, 1)
 
         model_combo = None
+        specs = {}
+        selected = None
+        loaded = None
+        busy = False
+        cached_load = sd_option_cache.get("loaded_profile")
+        if cached_load and current_server_model() == cached_load[0]:
+            loaded = tuple(cached_load)
+        settings = sd_option_cache.get("model_settings")
+
+        def power_mode(spec):
+            choice = (config.get_property("power_mode") or "").lower()
+            return choice if adv_checkbox.get_active() and choice in spec["power_modes"] else "best performance"
+
+        def chosen_size(spec):
+            if not spec.get("size_configurable"):
+                return None
+            return (int(width_spin.get_value()), int(height_spin.get_value()))
+
+        def load_profile(key, spec):
+            # What the server must have loaded for Generate: model, power mode and, for
+            # size-configurable models, the size it was compiled for.
+            return (key, power_mode(spec), *(chosen_size(spec) or ()))
+
+        def refresh_controls(*_args):
+            nonlocal selected
+            key = config.get_property("model_name")
+            spec = specs.get(key)
+            load_model_button.set_sensitive(bool(spec) and not busy)
+            if not spec:
+                run_button.set_sensitive(False)
+                return
+            advanced = adv_checkbox.get_active()
+            if key != selected:
+                saved = settings.get(key, {})
+                steps_spin.get_adjustment().set_lower(spec.get("min_steps", 1))
+                steps_spin.set_value(saved.get("steps", spec["steps"]))
+                gscale_spin.set_range(0, spec["max_guidance"])
+                gscale_spin.set_value(saved.get("guidance", spec["guidance"]))
+                selected = key
+                if spec.get("size_configurable"):
+                    step = spec["size_step"]
+                    for size_spin, name in ((width_spin, "width"), (height_spin, "height")):
+                        size_spin.set_range(spec["min_size"], spec["max_size"])
+                        size_spin.set_increments(step, step * 4)
+                        # Saved sizes may predate a stricter step, so round to the model's step.
+                        size_spin.set_value(round(saved.get(name, spec[name]) / step) * step)
+                initialImage_checkbox.set_active(spec["kind"] == "controlnet")
+            for idx, (title, control) in enumerate(advanced_rows):
+                visible = advanced and (idx != 4 or len(spec["power_modes"]) > 1)
+                title.set_visible(visible)
+                control.set_visible(visible)
+            for spacer in (invisible_label4, invisible_label5, invisible_label6, invisible_label7, invisible_label8):
+                spacer.set_visible(not advanced)
+            negative_prompt_label.set_visible(spec["negative_prompt"])
+            negative_prompt_text.set_visible(spec["negative_prompt"])
+            size_label.set_visible(bool(spec.get("size_configurable")))
+            size_box.set_visible(bool(spec.get("size_configurable")))
+            initialImage_checkbox.set_visible(n_layers != 2 and spec.get("initial_image", False))
+            initialImage_checkbox.set_sensitive(n_layers == 1 and spec["kind"] != "controlnet")
+            use_image = initialImage_checkbox.get_active() and spec.get("initial_image", False)
+            file_chooser_button.set_visible(use_image)
+            file_entry.set_visible(use_image)
+            strength_label.set_visible(use_image or (advanced and spec["kind"] == "inpainting"))
+            spin.set_visible(strength_label.get_visible())
+            # A new size needs Load Models again: the model is compiled for one size.
+            run_button.set_sensitive(not busy and loaded == load_profile(key, spec))
 
         def populate_model_combo(installed_models):
             nonlocal model_combo
-            nonlocal grid
-            nonlocal config
-            nonlocal model_combo_changed
-            nonlocal model_sensitive_combo_changed
-
-            model_list = []
-            for installed_model in installed_models:
-                model_id = installed_model["id"]
-
-                append_model = True
-
-                # Don't add inpainting models to drop-down list if n_layers != 2
-                if n_layers != 2 and "inpainting" in model_id:
-                    append_model = False
-
-                # only allow inpainting models into the drop-down if n_layers==2
-                if n_layers == 2 and "inpainting" not in model_id:
-                    append_model = False
-
-                # only allow controlnet models into the drop-down if n_layers==1
-                if n_layers != 1 and "controlnet" in model_id:
-                    append_model = False
-
-                if append_model is True:
-                    model_list.append(installed_model)
-
-
+            model_list = [m for m in installed_models
+                          if (m["spec"]["kind"] == "inpainting") == (n_layers == 2)
+                          and (m["spec"]["kind"] != "controlnet" or n_layers == 1)]
+            specs.clear()
+            specs.update((m["id"], m["spec"]) for m in model_list)
             model_name_enum = ModelsEnum(model_list)
 
             if model_combo is not None:
@@ -886,17 +676,17 @@ def run(procedure, run_mode, image, layer, config, data):
             model_combo = GimpUi.prop_string_combo_box_new(
                 config, "model_name", model_name_enum.get_tree_model(), 0, 1
             )
-            model_combo.set_active(sd_option_cache.get("model_name"))
+            preferred = selected or sd_option_cache.get("model_name")
+            if model_list:
+                model_combo.set_active(preferred if preferred in specs else model_list[0]["id"])
 
             grid.attach(model_combo, 1, 0, 1, 1)
             model_combo.show()
+            model_combo.set_sensitive(not busy)
 
 
-            model_combo.connect("changed", model_combo_changed)
-            model_combo.connect("changed", model_sensitive_combo_changed)
-
-            # trigger a call to this, as it includes some important logic.
-            model_sensitive_combo_changed(model_combo)
+            model_combo.connect("changed", refresh_controls)
+            refresh_controls()
 
         model_management_window = ModelManagementWindow(config_path_dir, python_path, populate_model_combo)
 
@@ -912,8 +702,11 @@ def run(procedure, run_mode, image, layer, config, data):
 
         label.connect("clicked", model_management_launch_button_clicked)
 
-        adv_checkbox.connect("toggled", model_sensitive_combo_changed)
-        adv_power_mode_combo.connect("changed", model_sensitive_combo_changed)
+        adv_checkbox.connect("toggled", refresh_controls)
+        initialImage_checkbox.connect("toggled", refresh_controls)
+        adv_power_mode_combo.connect("changed", refresh_controls)
+        width_spin.connect("value-changed", refresh_controls)
+        height_spin.connect("value-changed", refresh_controls)
 
         # Wait for user to click
         dialog.show()
@@ -925,10 +718,13 @@ def run(procedure, run_mode, image, layer, config, data):
         runner = None
 
         while True:
-            response = dialog.run()
+            if run_load_model_thread is None:
+                response = dialog.run()
+            else:
+                response = wait_for_model_load(dialog, progress_bar)
 
             if response == Gtk.ResponseType.OK:
-
+                busy = True
                 model_combo.set_sensitive(False)
 
                 #adv_checkbox.set_sensitive(False)
@@ -936,20 +732,21 @@ def run(procedure, run_mode, image, layer, config, data):
                 sd_option_cache.set("negative_prompt",negative_prompt_text.get_text())
                 sd_option_cache.set("show_console", show_console_checkbox.get_active())
 
+                spec = specs[selected]
+                advanced = adv_checkbox.get_active()
+                steps = int(steps_spin.get_value()) if advanced else spec["steps"]
+                guidance = gscale_spin.get_value() if advanced else spec["guidance"]
+                sd_option_cache.set("num_infer_steps", steps)
+                sd_option_cache.set("guidance_scale", guidance)
+                sd_option_cache.set("advanced_setting", str(advanced))
+                sd_option_cache.set("power_mode", power_mode(spec))
                 if adv_checkbox.get_active():
+                    settings[selected] = dict(settings.get(selected, {}), steps=steps, guidance=guidance)
+                    sd_option_cache.set("model_settings", settings)
                     sd_option_cache.set("num_images", config.get_property("num_images"))
                     
 
-                    if config.get_property("model_name") in ("sdxl_turbo_square","sd_3.5_med_turbo_square"):
-                        sd_option_cache.set("guidance_scale_turbo", config.get_property("guidance_scale_turbo"))
-                        sd_option_cache.set("num_infer_steps_turbo", config.get_property("num_infer_steps_turbo"))
-                    else:
-        
-                        sd_option_cache.set("guidance_scale", config.get_property("guidance_scale"))
-                        sd_option_cache.set("num_infer_steps", config.get_property("num_infer_steps"))                        
-
                     sd_option_cache.set("strength", config.get_property("strength"))
-                    sd_option_cache.set("power_mode", config.get_property("power_mode"))
                     if len(seed.get_text()) != 0:
                         sd_option_cache.set("seed", seed.get_text())
                     else:
@@ -958,32 +755,8 @@ def run(procedure, run_mode, image, layer, config, data):
                 else:
                     sd_option_cache.set("num_images", 1)
          
-                    guidance_scale = 7.5
-                    if config.get_property("model_name") == "sd_1.5_square_lcm":
-                        num_infer_steps = 4
-                        sd_option_cache.set("guidance_scale", guidance_scale)
-                        sd_option_cache.set("num_infer_steps", num_infer_steps)
-                    if config.get_property("model_name") == "sdxl_turbo_square":
-                        num_infer_steps = 2
-                        guidance_scale = 0.1
-                        sd_option_cache.set("guidance_scale_turbo", guidance_scale)
-                        sd_option_cache.set("num_infer_steps_turbo", num_infer_steps)
-                    if config.get_property("model_name") == "sd_3.5_med_turbo_square":
-                        num_infer_steps = 6
-                        guidance_scale = 0.8   
-                        sd_option_cache.set("guidance_scale_turbo", guidance_scale)
-                        sd_option_cache.set("num_infer_steps_turbo", num_infer_steps)                     
-                    else:
-                        num_infer_steps = 20
-                        sd_option_cache.set("guidance_scale", guidance_scale)
-                        sd_option_cache.set("num_infer_steps", num_infer_steps)
-
-                    
-
-                    
                     sd_option_cache.set("seed", None)
                     sd_option_cache.set("strength", 1.0)
-                    sd_option_cache.set("power_mode", "best performance")
 
                 if initialImage_checkbox.get_active() and n_layers == 1:
                     if len(file_entry.get_text()) != 0:
@@ -999,7 +772,9 @@ def run(procedure, run_mode, image, layer, config, data):
                                 
                 runner = SDRunner(procedure, image, layer, progress_bar, config_path_output)
 
-                sd_run_label.set_label("Running Stable Diffusion...")
+                progress_bar.set_fraction(0.0)
+                progress_bar.show()
+                sd_run_label.set_label("Running Image Generation...")
                 sd_run_label.show()
                 spinner.start()
                 spinner.show()
@@ -1010,6 +785,7 @@ def run(procedure, run_mode, image, layer, config, data):
                 load_model_button.set_sensitive(False)
                 continue
             elif response == Gtk.ResponseType.APPLY:
+                busy = True
                 model_combo.set_sensitive(False)
 
                 #grey-out load & run buttons, show label & start spinner
@@ -1022,11 +798,8 @@ def run(procedure, run_mode, image, layer, config, data):
 
                 model_name = config.get_property("model_name")
 
-                if power_modes_supported(model_name):
-                    if adv_checkbox.get_active():
-                        device_power_mode = config.get_property("power_mode")
-                    else:
-                        device_power_mode = "Best performance"
+                device_power_mode = power_mode(specs[model_name])
+                load_size = chosen_size(specs[model_name])
 
                 server = "stable_diffusion_ov_server.py"
                 server_path = os.path.join(
@@ -1036,7 +809,7 @@ def run(procedure, run_mode, image, layer, config, data):
                     "tools", 
                     server)
 
-                run_load_model_thread = threading.Thread(target=async_load_models, args=(python_path, server_path, model_name, str(supported_devices), device_power_mode, show_console_checkbox.get_active(), dialog))
+                run_load_model_thread = threading.Thread(target=async_load_models, args=(python_path, server_path, model_name, str(supported_devices), device_power_mode, show_console_checkbox.get_active(), dialog, load_size))
                 run_load_model_thread.start()
 
                 continue
@@ -1044,8 +817,8 @@ def run(procedure, run_mode, image, layer, config, data):
                 url = "https://github.com/intel/openvino-ai-plugins-gimp.git"
                 Gio.app_info_launch_default_for_uri(url, None)
                 continue
-            elif response == SDDialogResponse.LoadModelComplete:
-                print("model load complete.")
+            elif response in (SDDialogResponse.LoadModelComplete, SDDialogResponse.LoadModelFailed):
+                busy = False
                 if run_load_model_thread:
                     run_load_model_thread.join()
                     run_load_model_thread = None
@@ -1054,8 +827,20 @@ def run(procedure, run_mode, image, layer, config, data):
                 spinner.stop()
                 spinner.hide()
                 sd_run_label.hide()
-                run_button.set_sensitive(True)
-                load_model_button.set_sensitive(True)
+                loaded = ((model_name, device_power_mode, *(load_size or ()))
+                          if response == SDDialogResponse.LoadModelComplete else None)
+                sd_option_cache.set("loaded_profile", loaded)
+                if loaded:
+                    sd_option_cache.set("model_name", model_name)
+                    if load_size:  # remember the size per model
+                        settings[model_name] = dict(settings.get(model_name, {}),
+                                                    width=load_size[0], height=load_size[1])
+                        sd_option_cache.set("model_settings", settings)
+                else:
+                    show_dialog(_("Could not load the model. Check the inference console for details."),
+                                _("Model load failed"), "error", image_paths)
+                sd_option_cache.save()
+                refresh_controls()
                 model_combo.set_sensitive(True)
 
             elif response == SDDialogResponse.RunInferenceComplete:
@@ -1066,25 +851,17 @@ def run(procedure, run_mode, image, layer, config, data):
                     return result
             elif response == SDDialogResponse.ProgressUpdate:
                 progress_string=""
+                num_steps = sd_option_cache.get("num_infer_steps")
 
-                if model_name in ("sdxl_turbo_square","sd_3.5_med_turbo_square"):
-                    num_steps = sd_option_cache.get("num_infer_steps_turbo")
-                else:
-
-                    num_steps = sd_option_cache.get("num_infer_steps")
                 if runner.current_step == num_steps:
-                    progress_string = "Running Stable Diffusion... Finalizing Generated Image"
+                    progress_string = "Running Image Generation... Finalizing Generated Image"
                 else:
-                    progress_string = "Running Stable Diffusion... (Inference Step " + str(runner.current_step + 1) +  " / " + str(num_steps) + ")"
+                    progress_string = "Running Image Generation... (Inference Step " + str(runner.current_step + 1) +  " / " + str(num_steps) + ")"
 
                 sd_run_label.set_label(progress_string)
                 if num_steps > 0:
                     perc_complete = runner.current_step / num_steps
                     progress_bar.set_fraction(perc_complete)
-            elif response == 800:
-                remove_all_advanced_widgets()
-                if adv_checkbox.get_active():
-                    populate_advanced_settings()
              
 
             else:
@@ -1094,6 +871,75 @@ def run(procedure, run_mode, image, layer, config, data):
                 return procedure.new_return_values(
                     Gimp.PDBStatusType.CANCEL, GLib.Error()
                 )
+
+
+def edit_text_in_window(parent, title, text):
+    """Edit text in a larger, resizable window. Returns the edited text, or None if cancelled."""
+    use_header_bar = Gtk.Settings.get_default().get_property("gtk-dialogs-use-header")
+    editor = GimpUi.Dialog(use_header_bar=use_header_bar, title=title, transient_for=parent, modal=True)
+    editor.add_button(_("_Cancel"), Gtk.ResponseType.CANCEL)
+    editor.add_button(_("_OK"), Gtk.ResponseType.OK)
+    editor.set_default_size(640, 320)
+
+    view = Gtk.TextView()
+    view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+    for side in ("left", "right", "top", "bottom"):
+        getattr(view, f"set_{side}_margin")(6)
+    text_buffer = view.get_buffer()
+    text_buffer.set_text(text)
+    text_buffer.place_cursor(text_buffer.get_end_iter())
+
+    def on_key(_widget, event):
+        # Enter starts a new line, as in any text editor; Ctrl+Enter accepts the text.
+        if (event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)
+                and event.state & Gdk.ModifierType.CONTROL_MASK):
+            editor.response(Gtk.ResponseType.OK)
+            return True
+        return False
+
+    view.connect("key-press-event", on_key)
+    scrolled = Gtk.ScrolledWindow()
+    scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scrolled.set_shadow_type(Gtk.ShadowType.IN)
+    scrolled.set_hexpand(True)
+    scrolled.set_vexpand(True)
+    scrolled.add(view)
+    hint = Gtk.Label(label=_("Ctrl+Enter to accept, Esc to cancel"))
+    hint.set_xalign(0.0)
+    hint.get_style_context().add_class("dim-label")
+    content = editor.get_content_area()
+    content.set_spacing(6)
+    content.set_border_width(10)
+    content.pack_start(scrolled, True, True, 0)
+    content.pack_start(hint, False, False, 0)
+    editor.show_all()
+    view.grab_focus()
+
+    response = editor.run()
+    edited = text_buffer.get_text(text_buffer.get_start_iter(), text_buffer.get_end_iter(), False)
+    editor.destroy()
+    return edited if response == Gtk.ResponseType.OK else None
+
+
+def add_text_editor_on_double_click(entry, title, parent):
+    """Open a larger editor for a one-line entry when it is double-clicked."""
+    entry.set_tooltip_text(_("Double-click to edit in a larger window"))
+    double_click = getattr(Gdk.EventType, "DOUBLE_BUTTON_PRESS", None) or Gdk.EventType._2BUTTON_PRESS
+
+    def open_editor():
+        edited = edit_text_in_window(parent, title, entry.get_text())
+        if edited is not None:
+            entry.set_text(edited)
+        return GLib.SOURCE_REMOVE
+
+    def on_press(_widget, event):
+        if event.type == double_click and event.button == 1:
+            # Open once this click has been handled, so the entry is not left mid-selection.
+            GLib.idle_add(open_editor)
+            return True  # instead of selecting the clicked word
+        return False
+
+    entry.connect("button-press-event", on_press)
 
 
 class StableDiffusion(Gimp.PlugIn):
@@ -1112,13 +958,13 @@ class StableDiffusion(Gimp.PlugIn):
             )
             procedure.set_image_types("*")
             procedure.set_documentation(
-                N_("stable-diffusion on the current layer."),
+                N_("Generate an image from a prompt."),
                 globals()[
                     "__doc__"
                 ],  # This includes the docstring, on the top of the file
                 name,
             )
-            procedure.set_menu_label(N_("Stable Diffusion"))
+            procedure.set_menu_label(N_("Image Generation"))
             procedure.set_attribution("Arisha Kumar", "OpenVINO-AI-Plugins", "2023")
             procedure.add_menu_path("<Image>/Layer/OpenVINO-AI-Plugins/")
 
@@ -1135,7 +981,7 @@ class StableDiffusion(Gimp.PlugIn):
                                        "Number of Inference steps (Default:2)", 1, 200, 2,
                                         GObject.ParamFlags.READWRITE)            
             procedure.add_double_argument("guidance_scale",_("_Guidance Scale (Default:7.5)"), 
-                                          "Guidance Scale (Default:7.5)", 0.0, 20.0, 7.5,
+                                          "Guidance Scale (Default:7.5)", 0.0, 1000.0, 7.5,
                                           GObject.ParamFlags.READWRITE)
             
             procedure.add_double_argument("guidance_scale_turbo",_("_Guidance Scale Turbo (Default:0.5)"), 
