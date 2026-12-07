@@ -6,15 +6,10 @@ import traceback
 import openvino as ov
 from contextlib import ExitStack
 from enum import Enum
-from huggingface_hub import HfApi, hf_hub_url
-from huggingface_hub.utils import build_hf_headers
-from filelock import FileLock, Timeout as FileLockTimeout
 import concurrent.futures
 import platform
 import shutil
 import io
-from httpx import RequestError
-import requests
 import fnmatch
 import logging
 import threading
@@ -22,8 +17,10 @@ import subprocess
 from tempfile import TemporaryDirectory
 from dataclasses import replace
 from pathlib import Path
-from tqdm import tqdm
 import time
+# Download, install and compile dependencies (huggingface_hub, httpx, requests, tqdm,
+# filelock and the GenAI engine) are imported where they are used, so the model
+# management server starts faster when it only lists models.
 from gimpopenvino.plugins.openvino_utils.tools.model_install_state import (
     ModelInstallState,
     is_terminal_install_state,
@@ -34,7 +31,6 @@ logging.basicConfig(format='%(message)s', level=logging.INFO, stream=sys.stdout)
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "openvino_common")])
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..","tools")])
 from gimpopenvino.plugins.openvino_utils.tools import genai_models
-from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov.stable_diffusion_engine_genai import GenAIEngine
 from gimpopenvino.install_utils import *
 
 
@@ -283,6 +279,9 @@ def download_file_with_progress(url, destination, partial, size, report):
 
     partial.parent.mkdir(parents=True, exist_ok=True)
     if offset < size:
+        import requests
+        from huggingface_hub.utils import build_hf_headers
+
         headers = build_hf_headers(headers={"Accept-Encoding": "identity"})
         if offset:
             headers["Range"] = f"bytes={offset}-"
@@ -360,7 +359,7 @@ class ModelManager:
             self._npu_is_available = self._npu_arch is not NPUArchitecture.ARCH_3700 and self._npu_arch is not NPUArchitecture.ARCH_NONE
         self.show_hf_download_tqdm = False
 
-        self.hf_api = HfApi()
+        self._hf_api = None  # created on first use, see hf_api
 
         # This is a map from model_install_id -> install progress details.
         # If a particular model_install_id is not present in the map, then it's not currently getting installed.
@@ -653,6 +652,17 @@ class ModelManager:
         return {"id": model.id, "name": model.name,
                 "spec": dict(spec, power_modes=list(profiles))}
 
+    @property
+    def hf_api(self):
+        if self._hf_api is None:
+            from huggingface_hub import HfApi
+            self._hf_api = HfApi()
+        return self._hf_api
+
+    @hf_api.setter
+    def hf_api(self, value):
+        self._hf_api = value
+
     def get_all_model_details(self):
 
         # okay, first we need to create a list of models that we detect as being installed.
@@ -754,6 +764,10 @@ class ModelManager:
 
     def _download_hf_repo(self, repo_id, model_id, exclude_filters=None):
         """Return the complete source directory, or None if cancelled."""
+        from httpx import RequestError
+        from huggingface_hub import hf_hub_url
+        from tqdm import tqdm
+
         excludes = sorted(exclude_filters or [])
         key = hashlib.sha256(json.dumps([repo_id, excludes]).encode()).hexdigest()[:16]
         cache = self._download_cache(model_id) / key
@@ -795,6 +809,8 @@ class ModelManager:
                 logging.warning("Retrying download of %s: %s", repo_id, exc)
 
     def _install_genai(self, install_id, key):
+        from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov.stable_diffusion_engine_genai import GenAIEngine
+
         model = genai_models.catalog_model(self._weight_path, key)
         if not is_subdirectory(model.path, self._weight_path):
             raise ValueError(f"Refusing to install outside the weights directory: {model.path}")
@@ -1034,6 +1050,8 @@ class ModelManager:
         return self._run_install(model_id)
 
     def _run_install(self, model_id):
+        from filelock import FileLock, Timeout as FileLockTimeout
+
         try:
             cache = self._download_cache(model_id)
             cache.parent.mkdir(parents=True, exist_ok=True)
