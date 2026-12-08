@@ -23,6 +23,9 @@ import numpy as np
 from PIL import Image
 from diffusers.schedulers import DDIMScheduler, LMSDiscreteScheduler, LCMScheduler, EulerDiscreteScheduler
 from openvino import Core
+from gimpopenvino.install_utils import get_npu_architecture
+from gimpopenvino.plugins.openvino_utils.tools.genai_models import discover, find_model, installed_spec
+from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov.stable_diffusion_engine_genai import GenAIEngine
 
 # Local imports
 sys.path.extend(
@@ -46,10 +49,8 @@ from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov import 
     stable_diffusion_3,
     stable_diffusion_engine,
     stable_diffusion_engine_fastsd,
-    stable_diffusion_engine_genai,
     stable_diffusion_engine_inpainting,
     stable_diffusion_engine_inpainting_advanced,
-    stable_diffusion_engine_inpainting_genai,
 )
 
 from gimpopenvino.plugins.openvino_utils.tools.openvino_common.models_ov.fastsd.model_config import (  # type: ignore
@@ -160,10 +161,6 @@ def initialize_engine(model_name: str, model_path: str, device_list: List[str]):
         return stable_diffusion_engine.StableDiffusionEngineAdvanced(model=model_path, device=device_list)
     if model_name == "sd_3.0_square":
         return stable_diffusion_3.StableDiffusionThreeEngine(model=model_path, device=["GPU"])
-    if model_name == "sd_1.5_inpainting":
-        return stable_diffusion_engine_inpainting_genai.StableDiffusionEngineInpaintingGenai(model=model_path, device=device_list[0])
-    if model_name in ("sd_1.5_square_lcm", "sdxl_base_1.0_square", "sdxl_turbo_square", "sd_3.0_med_diffuser_square", "sd_3.5_med_turbo_square"):
-        return stable_diffusion_engine_genai.StableDiffusionEngineGenai(model=model_path, model_name=model_name, device=device_list)
     if model_name == "sd_1.5_inpainting_int8":
         return stable_diffusion_engine_inpainting_advanced.StableDiffusionEngineInpaintingAdvanced(model=model_path, device=device_list)
     if model_name == "controlnet_openpose_int8":
@@ -200,12 +197,12 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("-und", "--unet_neg_device", type=str, default=None, help="Device for UNet Negative.")
     g.add_argument("-vd", "--vae_device", type=str, default=None, help="Device for VAE.")
     g.add_argument("-seed", "--seed", type=int, default=None, help="Seed for first image; others random if not set.")
-    g.add_argument("-niter", "--iterations", type=int, default=20, help="Num inference steps.")
+    g.add_argument("-niter", "--iterations", type=int, help="Num inference steps (default: model preset).")
     g.add_argument("-si", "--save_image", action="store_true", help="Save output image(s).")
     g.add_argument("-n", "--num_images", type=int, default=1, help="Number of images to generate.")
     g.add_argument("-W", "--width", type=int, default=512, help="Output image width (FastSD models only).")
     g.add_argument("-H", "--height", type=int, default=512, help="Output image height (FastSD models only).")
-    g.add_argument("-g", "--guidance_scale", type=float, default=7.5, help="Guidance scale.")
+    g.add_argument("-g", "--guidance_scale", type=float, help="Guidance scale (default: model preset).")
     g.add_argument("-pm", "--power_mode", type=str, default="best performance", help="Power mode key in config.json.")
     g.add_argument("-pp", "--prompt", type=str, default="a portrait of an old coal miner in 19th century, beautiful painting with highly detailed face by greg rutkowski and magali villanueve", help="Positive prompt.")
     g.add_argument("-np", "--neg_prompt", type=str, default=None, help="Negative prompt.")
@@ -254,24 +251,17 @@ def main() -> int:
         raise FileNotFoundError(f"The directory path {weight_path} does not exist.")
     
     available_devices = Core().get_available_devices()
-    execution_devices = ["GPU"]*5 if "GPU" in available_devices else ["CPU"]*5
     
     model_paths = {
         "sd_1.4": ["stable-diffusion-ov", "stable-diffusion-1.4"],
-        "sd_1.5_square_lcm": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_lcm"],
-        "sdxl_base_1.0_square": ["stable-diffusion-ov", "stable-diffusion-xl", "square_base"],
-        "sdxl_turbo_square": ["stable-diffusion-ov", "stable-diffusion-xl", "square_turbo"],
         "sd_1.5_portrait": ["stable-diffusion-ov", "stable-diffusion-1.5", "portrait"],
         "sd_1.5_square": ["stable-diffusion-ov", "stable-diffusion-1.5", "square"],
         "sd_1.5_square_fp8": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_fp8"],
         "sd_1.5_square_int8": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_int8"],
         "sd_1.5_square_int8a16": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_int8"],
-        "sd_3.0_med_diffuser_square": ["stable-diffusion-ov", "stable-diffusion-3.0-medium", "square_diffusers"],
-        "sd_3.5_med_turbo_square": ["stable-diffusion-ov", "stable-diffusion-3.5-medium", "square_turbo"],
         "sd_1.5_landscape": ["stable-diffusion-ov", "stable-diffusion-1.5", "landscape"],
         "sd_1.5_portrait_512x768": ["stable-diffusion-ov", "stable-diffusion-1.5", "portrait_512x768"],
         "sd_1.5_landscape_768x512": ["stable-diffusion-ov", "stable-diffusion-1.5", "landscape_768x512"],
-        "sd_1.5_inpainting": ["stable-diffusion-ov", "stable-diffusion-1.5", "inpainting"],
         "sd_1.5_inpainting_int8": ["stable-diffusion-ov", "stable-diffusion-1.5", "inpainting_int8"],
         "sd_2.1_square_base": ["stable-diffusion-ov", "stable-diffusion-2.1", "square_base"],
         "sd_2.1_square": ["stable-diffusion-ov", "stable-diffusion-2.1", "square"],
@@ -290,6 +280,9 @@ def main() -> int:
         print("\nPreinstalled models:")
         for key in validate_model_paths(weight_path, model_paths).keys():
             print(f"  {key}")
+        for model in discover(weight_path):
+            if installed_spec(model) is not None:
+                print(f"  {model.id}  {model.name}")
         print("\nFastSD models (installed at runtime):")
         if fast_sd_models:
             for fsd_model in fast_sd_models:
@@ -300,11 +293,14 @@ def main() -> int:
 
     # Determine path vs FastSD
     use_fastsd = model_name_key in fast_sd_models_up
-    if not use_fastsd and model_name_key not in model_paths:
+    genai = None if use_fastsd else find_model(weight_path, model_name_key)
+    if not use_fastsd and not genai and model_name_key not in model_paths:
         log.error(f"Unknown model name: {args.model_name}")
         return 2
 
-    if not use_fastsd:
+    if genai:
+        model_path = str(genai.path)
+    elif not use_fastsd:
         rel = model_paths[model_name_key]
         model_path = os.path.join(weight_path, *rel)
         if not os.path.isdir(model_path):
@@ -315,11 +311,14 @@ def main() -> int:
         # FastSD models are pulled at runtime in the engine; no local path.
         model_path = ""
 
-    # Devices: 5 entries for regular, 1 for FastSD
-    execution_devices: List[str] = (["GPU"] * 5) if not use_fastsd else ["CPU"]
+    default_device = "GPU" if "GPU" in available_devices else "CPU"
+    execution_devices: List[str] = ["CPU"] if use_fastsd else [default_device] * 5
 
     # Optional power-mode config (non-FastSD)
-    if not use_fastsd and args.power_mode and os.path.exists(model_config_file_name):
+    if genai:
+        profiles = genai.profiles(available_devices, get_npu_architecture(Core()).value)
+        execution_devices = profiles.get(args.power_mode.lower(), profiles["best performance"])
+    elif not use_fastsd and args.power_mode and os.path.exists(model_config_file_name):
         try:
             with open(model_config_file_name, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
@@ -336,16 +335,16 @@ def main() -> int:
 
     # CLI overrides (bounds-checked)
     if args.device:
-        execution_devices = [args.device] if use_fastsd else [args.device] * 5
+        execution_devices = [args.device] * (1 if use_fastsd else 3 if genai else 5)
     if not use_fastsd:
         if args.text_device:
             execution_devices[0] = args.text_device
         if args.unet_device is not None:
             execution_devices[1] = args.unet_device
-        if args.unet_neg_device is not None:
+        if args.unet_neg_device is not None and not genai:
             execution_devices[2] = args.unet_neg_device
         if args.vae_device is not None:
-            idx = 3 if "lcm" not in model_name_key else 2
+            idx = 2 if genai else 3
             if 0 <= idx < len(execution_devices):
                 execution_devices[idx] = args.vae_device
     else:
@@ -370,9 +369,6 @@ def main() -> int:
     if not use_fastsd:
         log.info("Initializing Inference Engine...")
         log.info("Model Path: %s", model_path)
-        if "turbo" in model_name_key and args.guidance_scale > 1.0:
-            log.warning(f"Max guidance scale for {model_name_key} is 1.0; clamping to 1.0")
-            args.guidance_scale = 1.0
     else:
         log.info("Initializing FastSD engine...")
     if not use_fastsd and (args.width != 512 or args.height != 512):
@@ -382,15 +378,21 @@ def main() -> int:
     negative_prompt = args.neg_prompt
     init_image_path = args.init_image
     mask_image_path = args.mask_image
-    num_infer_steps = args.iterations
-    guidance_scale = args.guidance_scale
+    num_infer_steps = 20 if args.iterations is None else args.iterations
+    guidance_scale = 7.5 if args.guidance_scale is None else args.guidance_scale
     strength = 1.0  # kept for compat
 
     # Default scheduler; some models override below
     scheduler = EulerDiscreteScheduler(beta_start=0.00085, beta_end=0.012, beta_schedule="scaled_linear")
 
     # Engine init
-    if not use_fastsd:
+    if genai:
+        engine = GenAIEngine(genai, execution_devices)
+        if args.iterations is None:
+            num_infer_steps = engine.spec["steps"]
+        if args.guidance_scale is None:
+            guidance_scale = engine.spec["guidance"]
+    elif not use_fastsd:
         engine = initialize_engine(model_name=model_name_key, model_path=model_path, device_list=execution_devices)
     else:
         # Use catalog name with exact case; model path unused for FastSD
@@ -433,7 +435,11 @@ def main() -> int:
                 guidance_scale=guidance_scale,
                 seed=ran_seed,
             )
-        elif model_name_key in ("sd_1.5_inpainting", "sd_1.5_inpainting_int8"):
+        elif genai:
+            output = engine(prompt, negative_prompt=negative_prompt, seed=ran_seed,
+                            image_path=init_image_path, mask_path=mask_image_path,
+                            num_inference_steps=num_infer_steps, guidance_scale=guidance_scale)
+        elif model_name_key == "sd_1.5_inpainting_int8":
             # Require both paths
             if not mask_image_path or not os.path.exists(mask_image_path):
                 raise FileNotFoundError("--mask-image is required for inpainting and must exist.")
@@ -442,8 +448,8 @@ def main() -> int:
             output = engine(
                 prompt=prompt,
                 negative_prompt=negative_prompt,
-                image_path=init_image_path,
-                mask_path=mask_image_path,
+                image=Image.open(init_image_path),
+                mask_image=Image.open(mask_image_path),
                 scheduler=scheduler,
                 strength=strength,
                 num_inference_steps=num_infer_steps,
@@ -480,38 +486,6 @@ def main() -> int:
                 eta=0.0,
                 create_gif=False,
                 model=model_path,
-                callback=None,
-                callback_userdata=None,
-            )
-        elif model_name_key == "sd_1.5_square_lcm":
-            output = engine(
-                prompt=prompt,
-                negative_prompt=None,
-                num_inference_steps=num_infer_steps,
-                guidance_scale=guidance_scale,
-                seed=ran_seed,
-                callback=None,
-                callback_userdata=None,
-            )
-        elif "sdxl" in model_name_key:
-            output = engine(
-                prompt=prompt,
-                negative_prompt=None,
-                num_inference_steps=num_infer_steps,
-                guidance_scale=guidance_scale,
-                seed=ran_seed,
-                callback=None,
-                callback_userdata=None,
-            )
-        elif "sd_3.0_med" in model_name_key or "sd_3.5_med" in model_name_key:
-            if model_name_key == "sd_3.5_med_turbo_square":
-                negative_prompt = None
-            output = engine(
-                prompt=prompt,
-                negative_prompt=negative_prompt,
-                num_inference_steps=num_infer_steps,
-                guidance_scale=guidance_scale,
-                seed=ran_seed,
                 callback=None,
                 callback_userdata=None,
             )

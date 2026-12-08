@@ -26,7 +26,7 @@ sys.path.extend(
 )
 from gi.repository import GimpUi
 from tools.openvino_common.models_ov.fastsd.model_config import ModelConfig
-from tools.tools_utils import SDOptionCache, config_path_dir
+from tools.tools_utils import SDOptionCache, config_path_dir, start_model_server
 
 HOST = "127.0.0.1"  # The server's hostname or IP address
 PORT = 65432  # The port used by the server
@@ -217,7 +217,7 @@ class SDRunner:
             result_layer = result.get_layers()[0]
 
             copy = Gimp.Layer.new_from_drawable(result_layer, image_new)
-            set_name = "Stable Diffusion -" + str(self.sd_data.get("seed"))
+            set_name = "Image Generation - " + str(self.sd_data.get("seed"))
             copy.set_name(set_name)
             copy.set_mode(Gimp.LayerMode.NORMAL_LEGACY)  # DIFFERENCE_LEGACY
             image_new.insert_layer(copy, None, -1)
@@ -264,6 +264,9 @@ class SDRunner:
 
 
 class FastSDPlugin(Gimp.PlugIn):
+    def do_set_i18n(self, procname):
+        return True, 'gimp30-python', None
+
     def do_query_procedures(self):
         return ["fastsd-plugin"]
 
@@ -380,16 +383,11 @@ class FastSDPlugin(Gimp.PlugIn):
             s.connect((HOST, PORT))
             s.sendall(b"kill")
 
-            print("stable-diffusion model server killed")
+            print("Image Generation model server stopped")
         except:
-            print("No stable-diffusion model server found to kill")
+            print("No Image Generation model server found to stop")
 
-        if sys.platform == "win32":
-            creationflags = subprocess.CREATE_NO_WINDOW
-        else:
-            creationflags = 0  # N/A on linux
-
-        process = subprocess.Popen(
+        process = start_model_server(
             [
                 python_path,
                 server_path,
@@ -397,6 +395,7 @@ class FastSDPlugin(Gimp.PlugIn):
                 str(supported_devices),
                 device_power_mode,
             ],
+            "fastsd_server.log",
             cwd=str(get_bin_dir(python_path)),
             close_fds=True,
         )

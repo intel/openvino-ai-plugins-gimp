@@ -3,6 +3,8 @@
 # SPDX - License - Identifier: Apache - 2.0
 import os
 import json
+import subprocess
+import sys
 
 base_model_dir = (
     os.path.join(os.environ.get("GIMP_OPENVINO_MODELS_PATH"))
@@ -26,6 +28,42 @@ def get_weight_path():
 
     return weight_path
 
+
+def show_server_console():
+    """True if GIMP_OPENVINO_SHOW_CONSOLE asks for model server console windows on Windows."""
+    value = os.environ.get("GIMP_OPENVINO_SHOW_CONSOLE", "")
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def server_log_path(log_name):
+    """Log file for a model server's output, next to error_log.txt in the models folder."""
+    try:
+        base_dir = os.path.join(get_weight_path(), "..")
+    except (OSError, KeyError, ValueError):
+        base_dir = base_model_dir
+    return os.path.normpath(os.path.join(base_dir, log_name))
+
+
+def start_model_server(command, log_name, **popen_kwargs):
+    """
+    Start a model server process.
+
+    GIMP is a GUI application, so on Windows a console python.exe opens its own window.
+    By default that window is hidden and the server's output is written (unbuffered) to
+    log_name in the models folder. Set GIMP_OPENVINO_SHOW_CONSOLE=1 to show the window instead.
+    Other platforms are unaffected.
+    """
+    if sys.platform == "win32" and not show_server_console():
+        with open(server_log_path(log_name), "w", encoding="utf-8", errors="replace") as log_file:
+            return subprocess.Popen(command,
+                                    creationflags=subprocess.CREATE_NO_WINDOW,
+                                    stdin=subprocess.DEVNULL,
+                                    stdout=log_file,
+                                    stderr=subprocess.STDOUT,
+                                    env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                                    **popen_kwargs)
+    return subprocess.Popen(command, **popen_kwargs)
+
 class SDOptionCache:
     def __init__(self, config_path):
         """
@@ -43,6 +81,8 @@ class SDOptionCache:
             guidance_scale=7.5,
             guidance_scale_turbo=0.5,
             model_name="",
+            model_settings={},
+            loaded_profile=None,
             advanced_setting=False,
             power_mode="best power efficiency",
             initial_image=None,
