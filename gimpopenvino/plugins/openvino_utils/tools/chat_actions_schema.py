@@ -33,6 +33,7 @@ SD_MODELS = {
         "subdir": ["stable-diffusion-ov", "stable-diffusion-xl", "square_base"],
         "family": "sdxl",
         "aliases": r"\bsdxl\b|stable[\s-]*diffusion[\s_-]*xl\b",
+        "specific": r"\bbase\b|1\.0",
     },
     "sd_3.5_med_turbo_square": {
         "name": "Stable Diffusion 3.5 Medium Turbo [Square]",
@@ -82,6 +83,12 @@ def infer_sd_model(text):
     return None
 
 
+def names_model_exactly(model_id, text):
+    """False when `text` only used a generic alias (e.g. 'sdxl' for SDXL Base), so a fallback isn't a surprise."""
+    specific = SD_MODELS.get(model_id, {}).get("specific")
+    return specific is None or bool(re.search(specific, (text or "").lower()))
+
+
 def installed_sd_models(weight_path):
     """Same rule as ModelManager.is_model_installed: install dir with install_info.json."""
     return [
@@ -114,19 +121,95 @@ _MODEL_PARAM = {
     "description": "Only set this if the user names a specific Stable Diffusion model.",
 }
 
+CHAT_SR_MODEL = "sr_1033"
+CHAT_SEG_MODEL = "deeplabv3"
+_SEG_MODEL_FILES = {
+    CHAT_SEG_MODEL: "deeplabv3",
+    "sseg-adas-0001": "semantic-segmentation-adas-0001",
+}
+
+
+def infer_seg_model(text):
+    lowered = (text or "").lower()
+    if re.search(r"\b(?:sseg-adas-0001|semantic-segmentation-adas-0001)\b", lowered):
+        return "sseg-adas-0001"
+    if re.search(r"\bdeeplab[\s_-]*v3\b", lowered):
+        return CHAT_SEG_MODEL
+    return None
+# sr_1032 is not offered: superresolution_ov.py runs the 1033 weights for it.
+CHAT_SR_MODELS = (CHAT_SR_MODEL, "esrgan")
+_SR_MODEL_ALIASES = {"esrgan": r"\b(?:real[\s-]*)?esrgan\b", "sr_1033": r"\bsr[\s_-]*1033\b"}
+
+
+def infer_sr_model(text):
+    """Super Resolution model the user explicitly named, or None."""
+    lowered = (text or "").lower()
+    return next((m for m, alias in _SR_MODEL_ALIASES.items() if re.search(alias, lowered)), None)
+
+_SD_SETTINGS_PARAMS = {
+    "steps": {
+        "type": "integer",
+        "required": False,
+        "minimum": 1,
+        "maximum": 100,
+        "description": "Inference steps. Only set if the user states a number of steps.",
+    },
+    "guidance": {
+        "type": "number",
+        "required": False,
+        "minimum": 0.0,
+        "maximum": 20.0,
+        "description": "Guidance scale. Only set if the user states one.",
+    },
+    "seed": {
+        "type": "integer",
+        "required": False,
+        "minimum": 0,
+        "maximum": 4294967294,
+        "description": "Random seed. Only set if the user states one.",
+    },
+    "num_images": {
+        "type": "integer",
+        "required": False,
+        "minimum": 1,
+        "maximum": 8,
+        "description": "How many images to generate. Only set if the user asks for more than one.",
+    },
+}
+
+SD_TURBO_MODELS = ("sdxl_turbo_square", "sd_3.5_med_turbo_square")
+
+
+def sd_default_settings(model):
+    """(steps, guidance) the Stable Diffusion plugin defaults to for `model`."""
+    return {
+        "sd_1.5_square_lcm": (4, 7.5),
+        "sdxl_turbo_square": (2, 0.1),
+        "sd_3.5_med_turbo_square": (6, 0.8),
+    }.get(model, (20, 7.5))
+
+
+def sd_ignores_negative_prompt(model):
+    """Mirrors stable_diffusion_ov_server.py, which passes no negative prompt to these models."""
+    return model == "sd_1.5_square_lcm" or "sdxl" in model or model == "sd_3.5_med_turbo_square"
+
 # Each action maps to one of the existing plugins/pipelines in this repo.
 # "params" describes the JSON object the LLM should emit for that action.
 ACTIONS = {
     "generate_image": {
         "description": (
             "Generate a brand new image from a text prompt using the "
-            "currently loaded Stable Diffusion model."
+            "currently loaded Stable Diffusion model. Use this for any request to make, draw, "
+            "create or generate one or more images, unless the user refers to their existing image."
         ),
         "params": {
             "prompt": {
                 "type": "string",
                 "required": True,
-                "description": "What to draw/generate, e.g. 'a blue car'.",
+                "description": (
+                    "The full description of what to draw, in the user's own words, e.g. 'a blue car'. Keep every "
+                    "subject, object and detail they mention; leave out only settings such as model, steps, seed or power mode."
+                ),
             },
             "negative_prompt": {
                 "type": "string",
@@ -144,12 +227,14 @@ ACTIONS = {
                 ),
             },
             "model": _MODEL_PARAM,
+            **_SD_SETTINGS_PARAMS,
         },
     },
     "img2img": {
         "description": (
             "Transform the currently active layer using Stable Diffusion "
-            "img2img, guided by a text prompt."
+            "img2img, guided by a text prompt. Only use this when the user refers to their "
+            "existing image or layer (e.g. 'turn this into a watercolor')."
         ),
         "params": {
             "prompt": {"type": "string", "required": True},
@@ -169,6 +254,7 @@ ACTIONS = {
                 "description": "Only set if the user explicitly asks for it.",
             },
             "model": _MODEL_PARAM,
+            **_SD_SETTINGS_PARAMS,
         },
     },
     "super_resolution": {
@@ -180,6 +266,13 @@ ACTIONS = {
                 "default": 2,
                 "enum": [1, 2, 3, 4],
             },
+            "sr_model": {
+                "type": "string",
+                "required": False,
+                "default": CHAT_SR_MODEL,
+                "enum": list(CHAT_SR_MODELS),
+                "description": "Only set if the user names a super resolution model.",
+            },
         },
     },
     "segment": {
@@ -188,6 +281,13 @@ ACTIONS = {
             "overlay the detected regions."
         ),
         "params": {
+            "seg_model": {
+                "type": "string",
+                "required": False,
+                "default": CHAT_SEG_MODEL,
+                "enum": list(_SEG_MODEL_FILES),
+                "description": "Only set if the user names a semantic segmentation model.",
+            },
             "object_hint": {
                 "type": "string",
                 "required": False,
@@ -199,7 +299,7 @@ ACTIONS = {
 }
 
 
-def build_system_prompt():
+def build_system_prompt(context=""):
     """System prompt used to constrain the *local* GenAI LLM to strict JSON output."""
     lines = [
         "You are an assistant embedded in a GIMP image-editing plugin.",
@@ -225,6 +325,8 @@ def build_system_prompt():
         'Power mode: "power efficiency", "power saving", "low power" or "battery" means '
         '"best power efficiency". Omit power_mode entirely unless the user asks for one.',
     ]
+    if context:
+        lines += ["", context]
     return "\n".join(lines)
 
 
@@ -257,7 +359,7 @@ def build_claude_tools():
 
 
 _POWER_MODE_PATTERNS = (
-    ("best power efficiency", r"power[\s-]*(efficien|sav)|low[\s-]*power|energy[\s-]*(efficien|sav)|battery|\beco\b|\befficien"),
+    ("best power efficiency", r"power[\s-]*(effi|sav)|low[\s-]*power|energy[\s-]*(effi|sav)|battery|\beco\b|\beffi"),
     ("balanced", r"\bbalanced?\b"),
     ("best performance", r"\b(best|max(imum)?|high|top)[\s-]*performance\b|\bfastest\b"),
 )
@@ -270,6 +372,19 @@ def infer_power_mode(text):
         if re.search(pattern, lowered):
             return mode
     return None
+
+
+_POWER_TOPIC_WORDS = ("power", "efficiency", "efficient", "performance", "balanced", "battery", "saving")
+
+
+def mentions_power_topic(text):
+    """True if `text` has a word close to a power/performance term, so misspellings still count."""
+    import difflib
+
+    return any(
+        difflib.get_close_matches(word, _POWER_TOPIC_WORDS, n=1, cutoff=0.8)
+        for word in re.findall(r"[a-z]{5,}", (text or "").lower())
+    )
 
 
 # Words that clearly name an action. Only used to catch a small local LLM picking the wrong one.
@@ -315,29 +430,251 @@ def is_capability_question(text):
     return bool(re.search(_CAPABILITY, (text or "").lower()))
 
 
-def infer_scale(text):
-    """Upscale factor 1-4 stated as '2x', 'x4' or '3 times', else None."""
-    match = re.search(r"\b([1-4])\s*x\b|\bx\s*([1-4])\b|\b([1-4])\s*times\b", (text or "").lower())
+_EXISTING_IMAGE = (
+    r"\b(this|that|the|my|current|selected|target|existing|open)\s+(image|picture|photo|layer|canvas)\b"
+    r"|\b(transform|restyle|modify|convert|img2img)\b|\bimage[\s-]*to[\s-]*image\b"
+    r"|\b(make|turn|change)\s+(it|this|that)\b|\bin\s+the\s+style\s+of\b"
+)
+
+
+def refers_to_existing_image(text):
+    """True when the user points at the image they already have (needed for img2img)."""
+    return bool(re.search(_EXISTING_IMAGE, (text or "").lower()))
+
+
+_MODELS_WORD = r"\bmodels?\b"
+_MODELS_ASKING = r"\b(which|what|list|show|installed|available|have|loaded|using)\b"
+_NOT_SD_MODELS = r"\b(llm|chat\s+model|qwen|phi)\b"
+_SR_MODEL_TOPIC = r"\b(?:super[\s-]*resolution|up[\s-]?scaling)\b"
+_MODEL_INVENTORY_LEAD = (
+    r"^\s*(?:(?:please\s+)?(?:what|which|list|show)\b|do\s+i\s+have\b"
+    r"|(?:can|could)\s+(?:i|we|you)\s+switch\s+(?:between\s+)?models?\b)"
+)
+_SR_MODEL_FILES = {
+    "esrgan": "realesrgan-x4-fp16",
+    "sr_1033": "single-image-super-resolution-1033",
+    "sr_1032": "single-image-super-resolution-1032",
+}
+
+
+def is_super_resolution_models_question(text):
+    lowered = (text or "").lower()
+    without_topic, topics = re.subn(_SR_MODEL_TOPIC, "", lowered)
+    return (
+        topics > 0
+        and bool(re.search(_MODEL_INVENTORY_LEAD, lowered))
+        and bool(re.search(_MODELS_WORD, lowered))
+        and not any(re.search(pattern, without_topic) for pattern in _ACTION_WORDS.values())
+    )
+
+
+def installed_sr_models(weight_path):
+    directory = os.path.join(weight_path, "superresolution-ov")
+    return [
+        model for model, stem in _SR_MODEL_FILES.items()
+        if all(os.path.isfile(os.path.join(directory, stem + ext)) for ext in (".xml", ".bin"))
+    ]
+
+
+def _sr_choice_text(installed):
+    usable = [m for m in CHAT_SR_MODELS if m in installed]
+    if not usable:
+        return f"AI Chat can't upscale until {' or '.join(CHAT_SR_MODELS)} is installed."
+    names = ", ".join(f"{m} (default)" if m == CHAT_SR_MODEL else m for m in usable)
+    text = f"AI Chat can upscale with: {names}."
+    if len(usable) > 1:
+        text += " Name one to switch, e.g. 'upscale 2x with esrgan'."
+    return text
+
+
+def installed_seg_models(weight_path):
+    directory = os.path.join(weight_path, "semseg-ov")
+    return [
+        model for model, stem in _SEG_MODEL_FILES.items()
+        if all(os.path.isfile(os.path.join(directory, stem + ext)) for ext in (".xml", ".bin"))
+    ]
+
+
+def installed_models_context(weight_path):
+    """Installed-model facts for the chat model's system prompt; empty when the weights folder is unknown."""
+    if not weight_path:
+        return ""
+    sd = ", ".join(SD_MODELS[m]["name"] for m in installed_sd_models(weight_path)) or "none"
+    installed_sr = installed_sr_models(weight_path)
+    sr = ", ".join(installed_sr) or "none"
+    return (
+        "Models installed on this computer (answer questions about installed models from this list only):\n"
+        f"- Stable Diffusion: {sd}\n"
+        f"- Super Resolution: {sr}. {_sr_choice_text(installed_sr)}\n"
+        f"- Semantic Segmentation: {', '.join(installed_seg_models(weight_path)) or 'none'}. "
+        f"Default: {CHAT_SEG_MODEL}. To choose another installed model, name it in a segmentation request."
+    )
+
+
+def format_super_resolution_models(weight_path):
+    installed = installed_sr_models(weight_path)
+    if not installed:
+        return "No Super Resolution models are installed."
+    lines = ["Installed Super Resolution models:"]
+    lines.extend(f"- {model}" for model in installed)
+    lines.append(_sr_choice_text(installed))
+    return "\n".join(lines)
+
+
+def is_models_question(text):
+    """'Which SD models do I have?' - answered from the installed list, never by the LLM."""
+    lowered = (text or "").lower()
+    return (
+        bool(re.search(_MODELS_WORD, lowered))
+        and bool(re.search(_MODELS_ASKING, lowered))
+        and not any(re.search(p, lowered) for p in _ACTION_WORDS.values())
+        and not re.search(_NOT_SD_MODELS, lowered)
+    )
+
+
+def format_installed_models(installed, loaded=None, power_mode_ids=()):
+    """Plain-text answer listing the installed SD model ids (`loaded` and `power_mode_ids` are model ids)."""
+    if not installed:
+        return (
+            "No Stable Diffusion models are installed yet. "
+            "Install one from the Stable Diffusion plugin's Model button."
+        )
+    lines = ["Installed Stable Diffusion models:"]
+    for model_id in installed:
+        tags = []
+        if model_id == loaded:
+            tags.append("loaded")
+        if model_id in power_mode_ids:
+            tags.append("power modes")
+        lines.append(f"- {SD_MODELS[model_id]['name']}" + (f" ({', '.join(tags)})" if tags else ""))
+    if loaded not in installed:
+        lines.append("None is loaded right now; one loads on your next image request.")
+    lines.append("Name one in a request to use it, e.g. 'generate a castle with sdxl turbo'.")
+    return "\n".join(lines)
+
+
+def requested_scale(text):
+    """Upscale factor as written ('2x', 'x8', '3 times'), even when outside 1-4, else None."""
+    match = re.search(r"\b(\d+)\s*x\b|\bx\s*(\d+)\b|\b(\d+)\s*times\b", (text or "").lower())
     return int(next(g for g in match.groups() if g)) if match else None
 
 
-# Settings the plugins have but chat can't set yet; mentioning one gets a note instead of silence.
+def infer_scale(text):
+    """Upscale factor 1-4 stated as '2x', 'x4' or '3 times', else None."""
+    scale = requested_scale(text)
+    return scale if scale in (1, 2, 3, 4) else None
+
+
+_NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+
+
+def infer_steps(text):
+    """Inference steps stated as '8 steps' or 'steps: 8', else None."""
+    match = re.search(
+        r"\b(\d+)\s*(?:inference\s+)?steps?\b|\bsteps?\s*(?:(?:=|:|of|to|as|at|be|being|set\s+to)\s*)?(\d+)\b",
+        (text or "").lower(),
+    )
+    return int(next(g for g in match.groups() if g)) if match else None
+
+
+def infer_guidance(text):
+    """Guidance scale stated as 'guidance 1.5' or 'cfg 7', else None."""
+    match = re.search(
+        r"\b(?:guidance(?:\s+scale)?|cfg(?:\s+scale)?)\s*(?:(?:=|:|of|to|at|as|be|being|set\s+to)\s*)?(\d+(?:\.\d+)?)",
+        (text or "").lower(),
+    )
+    return float(match.group(1)) if match else None
+
+
+_SEED_PATTERNS = (
+    r"\bseed\s*(?:(?:number|value)\s*)?(?:(?:=|:|of|to|is|as|at|be|being|set\s+to)\s*)?(\d+)\b",
+    r"\b(\d+)\s*(?:as\s+(?:the\s+|my\s+)?|for\s+(?:the\s+)?)?seed\b",
+)
+
+
+def infer_seed(text):
+    """Seed stated as 'seed 42', 'seed=42' or '42 as seed', else None. 0 is a valid seed."""
+    lowered = (text or "").lower()
+    for pattern in _SEED_PATTERNS:
+        match = re.search(pattern, lowered)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def infer_num_images(text):
+    """Image count stated as '3 images' or 'four variations', else None. One image is the default."""
+    match = re.search(
+        r"\b(\d+|" + "|".join(_NUMBER_WORDS) + r")\s+(?:images|pictures|variations|versions)\b"
+        r"|\bnumber of images\s*(?:=|:|of|to)?\s*(\d+)\b",
+        (text or "").lower(),
+    )
+    if not match:
+        return None
+    token = next(g for g in match.groups() if g)
+    return int(token) if token.isdigit() else _NUMBER_WORDS[token]
+
+
+_NUMBER_WORD_ALTS = "|".join(_NUMBER_WORDS)
+_SETTING_PHRASES = (
+    *(spec["aliases"] + r"(?:\s+model)?" for spec in SD_MODELS.values()),
+    *_SEED_PATTERNS,
+    r"\b\d+\s*(?:inference\s+)?steps?\b",
+    r"\bsteps?\s*(?:(?:=|:|of|to|as|at|be|being|set\s+to)\s*)?\d+\b",
+    r"\b(?:guidance(?:\s+scale)?|cfg(?:\s+scale)?)\s*(?:(?:=|:|of|to|at|as|be|being|set\s+to)\s*)?\d+(?:\.\d+)?",
+    rf"\b(?:\d+|{_NUMBER_WORD_ALTS})\s+(?:images|pictures|variations|versions)\b(?:\s+of\b)?",
+    r"\bnumber of images\s*(?:=|:|of|to)?\s*\d+\b",
+    r"\b(?:best\s+)?power[\s-]*(?:effi|sav)\w*(?:\s+(?:mode|setting))?",
+    r"\blow[\s-]*power(?:\s+mode)?\b",
+    r"\benergy[\s-]*(?:effi|sav)\w*",
+    r"\bbattery(?:\s+mode)?\b",
+    r"\bbalanced(?:\s+mode)?\b",
+    r"\b(?:best|max(?:imum)?|high|top)[\s-]*performance(?:\s+(?:mode|setting))?\b",
+    r"\bfastest\b",
+)
+_CONNECTORS = r"(?:and|to|with|use|using|in|at|on|then|also|but)"
+_LEADING_JUNK = re.compile(rf"^[\s,;:.]*(?:\b{_CONNECTORS}\b[\s,;:.]*)*", re.I)
+_TRAILING_JUNK = re.compile(rf"[\s,;:.]*(?:\b{_CONNECTORS}\b[\s,;:.]*)*$", re.I)
+_COMMAND_LEAD = re.compile(
+    r"^(?:(?:please|can you|could you|i want you to|i'd like you to|i would like you to)\s+)?"
+    r"(?:generate|create|make|draw|paint|render|produce)\s+(?:me\s+)?"
+    r"(?!(?:it|this|that|them|these|those)\b)"
+    r"(?:(?:(?:a|an|one)\s+)?(?:new\s+)?(?:image|picture|photo|photograph|render(?:ing)?)\s+of\s+)?",
+    re.I,
+)
+
+
+def user_prompt(text):
+    """The user's own prompt for a new image: their words minus the command and any settings
+    phrases. None when the message isn't a fresh 'generate ...' request (e.g. 'make it red')."""
+    stripped = text or ""
+    for pattern in _SETTING_PHRASES:
+        stripped = re.sub(pattern, " ", stripped, flags=re.I)
+    changed = stripped != (text or "")
+    stripped = re.sub(r"\s{2,}", " ", stripped)
+    if changed:
+        stripped = _LEADING_JUNK.sub("", stripped)
+    lead = _COMMAND_LEAD.match(stripped.strip())
+    if not lead:
+        return None
+    rest = stripped.strip()[lead.end():]
+    if changed:
+        rest = _TRAILING_JUNK.sub("", rest)
+    return rest.strip() or None
+
+
+# Settings chat can't change; mentioning one gets a note instead of silence.
 _UNSUPPORTED_SETTINGS = (
-    ("inference steps", r"\b\d+\s*(inference\s+)?steps?\b|\binference\s+steps?\b|\bsteps?\s*(=|:|of|to)?\s*\d+\b"),
-    ("guidance scale", r"\bguidance\b|\bcfg\b"),
-    ("seed", r"\bseed\b"),
-    ("number of images", r"\b(\d+|two|three|four|five)\s+(images|pictures|variations|versions)\b|\bnumber of images\b"),
-    ("device", r"\b(on|using|with)\s+(the\s+)?(gpu|npu|cpu)\b"),
+    (
+        "Note: chat can't pick the device; the power mode decides which devices Stable Diffusion uses.",
+        r"\b(on|using|with)\s+(the\s+)?(gpu|npu|cpu)\b",
+    ),
 )
 
 
 def unsupported_setting_notes(text):
     lowered = (text or "").lower()
-    return [
-        f"Note: chat can't set {label} yet, so the default is used."
-        for label, pattern in _UNSUPPORTED_SETTINGS
-        if re.search(pattern, lowered)
-    ]
+    return [note for note, pattern in _UNSUPPORTED_SETTINGS if re.search(pattern, lowered)]
 
 
 def fill_defaults(action_name, params):
@@ -410,13 +747,24 @@ def describe_action(action_name, params):
     elif action_name == "img2img":
         text = f"Transform the target layer (strength {params.get('strength')}): \"{params.get('prompt', '')}\""
     elif action_name == "super_resolution":
-        text = f"Super resolution x{params.get('scale')}"
+        text = f"Super resolution x{params.get('scale')} with {params.get('sr_model', CHAT_SR_MODEL)}"
     elif action_name == "segment":
-        text = "Semantic segmentation"
+        text = f"Semantic segmentation with {params.get('seg_model', CHAT_SEG_MODEL)}"
     else:
         text = action_name
     if params.get("negative_prompt"):
         text += f", avoiding \"{params['negative_prompt']}\""
+    settings = []
+    if params.get("num_images", 1) > 1:
+        settings.append(f"{params['num_images']} images")
+    if params.get("steps") is not None:
+        settings.append(f"{params['steps']} steps")
+    if params.get("guidance") is not None:
+        settings.append(f"guidance {params['guidance']:g}")
+    if params.get("seed") is not None:
+        settings.append(f"seed {params['seed']}")
+    if settings:
+        text += ", " + ", ".join(settings)
     if params.get("model"):
         text += f" with {SD_MODELS.get(params['model'], {}).get('name', params['model'])}"
     if params.get("power_mode"):

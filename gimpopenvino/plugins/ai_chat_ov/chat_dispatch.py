@@ -18,6 +18,8 @@ gimp_openvino_run.json + cache.png contract.
 """
 import json
 import os
+import random
+import shutil
 import socket
 import subprocess
 import sys
@@ -26,7 +28,17 @@ import time
 from gi.repository import Gimp, Gio
 
 from plugin_utils import save_image
-from tools.chat_actions_schema import SD_MODELS, installed_sd_models, resolve_sd_model
+from tools.chat_actions_schema import (
+    SD_MODELS,
+    SD_TURBO_MODELS,
+    format_installed_models,
+    installed_sd_models,
+    installed_seg_models,
+    installed_sr_models,
+    resolve_sd_model,
+    sd_default_settings,
+    sd_ignores_negative_prompt,
+)
 from tools.tools_utils import SDOptionCache, config_path_dir
 
 SD_HOST = "127.0.0.1"
@@ -37,13 +49,17 @@ SD_STEP_TIMEOUT_S = 600
 TOOLS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "openvino_utils", "tools")
 SD_KEYS_CHAT_OVERWRITES = (
     "prompt", "negative_prompt", "num_images", "seed", "initial_image", "strength", "inference_status",
+    "num_infer_steps", "num_infer_steps_turbo", "guidance_scale", "guidance_scale_turbo",
 )
+SD_RESULT_PREFIX = "chat_sd_result_"
+SD_MAX_SEED = 4294967294
 SD_SERVER_LOG = "chat_sd_server.log"
 # transformers prints these on every import of the venv; they hide the real error.
 _LOG_NOISE = ("is part of", "FutureWarning", "warnings.warn", "is deprecated", "Multiple distributions")
 
 # The SD server this process launched, and the power mode it was launched with.
 _chat_sd_server = {"proc": None, "model": None, "power_mode": None}
+_power_note_shown = set()
 
 
 class ActionError(Exception):
@@ -63,7 +79,7 @@ class DispatchContext:
 
     def require_layer(self, what):
         if self.image is None or not self.image.is_valid() or not self.layers:
-            raise ActionError(f"Open an image and pick it as the target image to {what}.")
+            raise ActionError(f"Open an image and pick it as the target image first; {what} needs one.")
 
     def default_device(self):
         devices = self.config_path_output.get("supported_devices") or ["CPU"]
@@ -155,8 +171,22 @@ def _log_tail(path, lines=6):
     return "\n".join(kept[-lines:])
 
 
+def _sd_failure_message(ctx):
+    log_path = ctx.path("error_log.txt")
+    detail = _log_tail(log_path, 2)
+    return "Stable Diffusion failed." + (f"\n{detail}" if detail else "") + f"\nFull log: {log_path}"
+
+
 def _power_modes_supported(model, config_path_output):
-    # Mirrors power_modes_supported() in stable_diffusion_ov.py; modes only differ when an NPU is present.
+    # The SD server only reads power modes from the model's installed config.json, so that file decides.
+    subdir = SD_MODELS.get(model, {}).get("subdir")
+    if subdir:
+        try:
+            with open(os.path.join(config_path_output["weight_path"], *subdir, "config.json")) as f:
+                return str(json.load(f).get("power modes supported", "")).strip().lower() == "yes"
+        except (OSError, ValueError, AttributeError):
+            pass
+    # No readable config: mirror power_modes_supported() in stable_diffusion_ov.py (needs an NPU).
     if "NPU" not in (config_path_output.get("supported_devices") or []):
         return False
     if "sd_1.5_square" in model or "int8" in model:
@@ -165,6 +195,13 @@ def _power_modes_supported(model, config_path_output):
     return model in (
         "sdxl_turbo_square", "sd_3.5_med_turbo_square", "sdxl_base_1.0_square", "sd_3.0_med_diffuser_square"
     ) and npu_arch != "3720"
+
+
+def installed_models_reply(config_path_output):
+    installed = installed_sd_models(config_path_output["weight_path"])
+    loaded = (_sd_query(b"model_name", timeout=0.3) or "").strip().lower() or None
+    power_ids = [m for m in installed if _power_modes_supported(m, config_path_output)]
+    return format_installed_models(installed, loaded, power_ids)
 
 
 def _launch_sd_server(ctx, model, power_mode, progress):
@@ -225,7 +262,7 @@ class _SDJob:
     def prepare(self):
         ctx = self.ctx
         if self.img2img:
-            ctx.require_layer("run img2img on it")
+            ctx.require_layer("img2img")
 
         self.sd_data = SDOptionCache(ctx.path("gimp_openvino_run_sd.json"))
         self.saved = {k: self.sd_data.get(k) for k in SD_KEYS_CHAT_OVERWRITES}
@@ -255,15 +292,45 @@ class _SDJob:
 
         self.power_mode = self.params.get("power_mode")
         if self.power_mode and not _power_modes_supported(self.model, ctx.config_path_output):
-            self.note += f" ('{self.model}' has no power modes on this device, so '{self.power_mode}' was not applied.)"
+            # The mode carries over between requests, so say this once per model and mode, not every time.
+            if (self.model, self.power_mode) not in _power_note_shown:
+                _power_note_shown.add((self.model, self.power_mode))
+                self.note += (
+                    f" ('{self.model}' has no power modes on this device, so '{self.power_mode}' was not applied.)"
+                )
             self.power_mode = None
         if self.img2img:
             save_image(ctx.image, ctx.layers, self.init_path)
 
+        turbo = self.model in SD_TURBO_MODELS
+        default_steps, default_guidance = sd_default_settings(self.model)
+        self.steps = self.params.get("steps") or default_steps
+        self.guidance = self.params.get("guidance")
+        if self.guidance is None:
+            self.guidance = default_guidance
+        elif turbo and self.guidance > 1.0:
+            self.guidance = 1.0
+            self.note += " (Guidance was capped at 1.0, the maximum for turbo models.)"
+        if self.params.get("negative_prompt") and sd_ignores_negative_prompt(self.model):
+            self.note += f" ({SD_MODELS[self.model]['name']} ignores negative prompts.)"
+        steps_key, guidance_key = (
+            ("num_infer_steps_turbo", "guidance_scale_turbo") if turbo else ("num_infer_steps", "guidance_scale")
+        )
+        self.sd_data.set(steps_key, self.steps)
+        self.sd_data.set(guidance_key, self.guidance)
+
+        # Seeds are chosen here so each image's seed is known and can be reported; only the first may be stated.
+        self.count = self.params.get("num_images", 1)
+        first_seed = self.params.get("seed")
+        self.seeds = [random.randrange(SD_MAX_SEED) if first_seed is None else first_seed]
+        self.seeds += [random.randrange(SD_MAX_SEED) for _ in range(self.count - 1)]
+        self.results = []
+        self.partial_error = ""
+
         self.sd_data.set("prompt", self.params["prompt"])
         self.sd_data.set("negative_prompt", self.params.get("negative_prompt", ""))
         self.sd_data.set("num_images", 1)
-        self.sd_data.set("seed", None)
+        self.sd_data.set("seed", self.seeds[0])
         self.sd_data.set("initial_image", self.init_path if self.img2img else None)
         self.sd_data.set("strength", float(self.params.get("strength", 0.8)) if self.img2img else 1.0)
         self.sd_data.set("inference_status", "started")
@@ -283,11 +350,8 @@ class _SDJob:
             and _chat_sd_server["power_mode"] == self.power_mode
         )
 
-    def work(self, progress):
-        if self._needs_launch():
-            _launch_sd_server(self.ctx, self.model, self.power_mode or "best performance", progress)
-
-        progress("Generating...")
+    def _generate_one(self, progress, label):
+        progress(f"Generating{label}...")
         tail = ""
         with socket.create_connection((SD_HOST, SD_PORT), timeout=10) as s:
             s.settimeout(SD_STEP_TIMEOUT_S)
@@ -302,18 +366,53 @@ class _SDJob:
                 if tail.endswith("done"):
                     break
                 if text.isdigit() and len(text) <= 3:
-                    progress(f"Generating... step {int(text) + 1}")
+                    progress(f"Generating{label}... step {int(text) + 1} of {self.steps}")
+
+    def work(self, progress):
+        if self._needs_launch():
+            _launch_sd_server(self.ctx, self.model, self.power_mode or "best performance", progress)
+
+        for i, seed in enumerate(self.seeds):
+            label = f" image {i + 1} of {self.count}" if self.count > 1 else ""
+            try:
+                self.sd_data.load()
+                self.sd_data.set("seed", seed)
+                self.sd_data.set("inference_status", "started")
+                self.sd_data.save()
+                self._generate_one(progress, label)
+                self.sd_data.load()
+                if self.sd_data.get("inference_status") != "success":
+                    raise ActionError(_sd_failure_message(self.ctx))
+                path = self.ctx.path(f"{SD_RESULT_PREFIX}{i}.png")
+                shutil.copyfile(self.ctx.path("sd_cache.png"), path)
+            except (ActionError, OSError) as e:
+                if i == 0:
+                    raise
+                # Keep the images already made instead of discarding them.
+                self.partial_error = str(e)
+                break
+            self.results.append((path, seed))
 
     def finish(self):
-        self.sd_data.load()
         try:
-            if self.sd_data.get("inference_status") != "success":
-                raise ActionError("Stable Diffusion failed. See error_log.txt in the GIMP-OpenVINO folder.")
-            _open_as_new_image(self.ctx.path("sd_cache.png"), f"AI Chat - {self.sd_data.get('seed')}")
+            if not self.results:
+                raise ActionError(_sd_failure_message(self.ctx))
+            for path, seed in self.results:
+                _open_as_new_image(path, f"AI Chat - {seed}")
         finally:
             self._cleanup()
-        mode = f" ({_chat_sd_server['power_mode']})" if _chat_sd_server["model"] == self.model else ""
-        return f"Image generated with {self.model}{mode}.{self.note}"
+        mode = ""
+        if _chat_sd_server["model"] == self.model and _power_modes_supported(self.model, self.ctx.config_path_output):
+            mode = f" ({_chat_sd_server['power_mode']})"
+        seeds = ", ".join(str(seed) for _path, seed in self.results)
+        head = f"{len(self.results)} images generated" if len(self.results) > 1 else "Image generated"
+        message = (
+            f"{head} with {self.model}{mode} - {self.steps} steps, guidance {self.guidance:g}, "
+            f"seed{'s' if len(self.results) > 1 else ''} {seeds}."
+        )
+        if self.partial_error:
+            message += f" Stopped after {len(self.results)} of {self.count}: {self.partial_error}"
+        return message + self.note
 
     def abort(self):
         self._cleanup()
@@ -324,7 +423,7 @@ class _SDJob:
         for key, value in self.saved.items():
             self.sd_data.set(key, value)
         self.sd_data.save()
-        _remove_files(self.ctx, ("sd_cache", "chat_init_image"))
+        _remove_files(self.ctx, ("sd_cache", "chat_init_image", SD_RESULT_PREFIX))
 
 
 # ---------------------------------------------------------------- SuperRes / SemSeg
@@ -375,8 +474,19 @@ class _SuperResolutionJob(_ScriptJob):
     script = "superresolution_ov.py"
     what = "super resolution"
 
+    def prepare(self):
+        installed = installed_sr_models(self.ctx.config_path_output["weight_path"])
+        if self.params["sr_model"] not in installed:
+            have = ", ".join(installed) or "none"
+            raise ActionError(f"{self.params['sr_model']} isn't installed. Installed upscaling models: {have}.")
+        super().prepare()
+
     def run_params(self):
-        return {"device_name": self.ctx.default_device(), "scale": float(self.params["scale"]), "model_name": "sr_1033"}
+        return {
+            "device_name": self.ctx.default_device(),
+            "scale": float(self.params["scale"]),
+            "model_name": self.params["sr_model"],
+        }
 
     def load_result(self, path):
         scale = self.params["scale"]
@@ -391,8 +501,15 @@ class _SegmentJob(_ScriptJob):
     script = "semseg_ov.py"
     what = "semantic segmentation"
 
+    def prepare(self):
+        installed = installed_seg_models(self.ctx.config_path_output["weight_path"])
+        if self.params["seg_model"] not in installed:
+            have = ", ".join(installed) or "none"
+            raise ActionError(f"{self.params['seg_model']} isn't installed. Installed segmentation models: {have}.")
+        super().prepare()
+
     def run_params(self):
-        return {"device_name": self.ctx.default_device(), "model_name": "deeplabv3"}
+        return {"device_name": self.ctx.default_device(), "model_name": self.params["seg_model"]}
 
     def load_result(self, path):
         if self.ctx.image.is_valid():
@@ -402,7 +519,7 @@ class _SegmentJob(_ScriptJob):
             _open_as_new_image(path, "Semantic Segmentation")
             message = "Target image was closed; segmentation opened as a new image."
         if self.params.get("object_hint"):
-            message += " (All detected classes are labelled; deeplabv3 can't isolate a single object.)"
+            message += " (All detected classes are labelled; this action can't isolate a single object.)"
         return message
 
 

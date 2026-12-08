@@ -8,6 +8,7 @@ Run: python -m unittest discover -s testcases/AIChat -v
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(
@@ -28,6 +29,12 @@ from chat_actions_schema import (  # noqa: E402
 from chat_actions_schema import SD_MODELS, infer_sd_model, installed_sd_models, resolve_sd_model  # noqa: E402
 from chat_actions_schema import detect_conflict, infer_scale, is_help_question, unsupported_setting_notes  # noqa: E402
 from chat_actions_schema import is_capability_question  # noqa: E402
+from chat_actions_schema import names_model_exactly  # noqa: E402
+from chat_actions_schema import format_installed_models, is_models_question  # noqa: E402
+from chat_actions_schema import format_super_resolution_models, is_super_resolution_models_question  # noqa: E402
+from chat_actions_schema import build_system_prompt, installed_models_context  # noqa: E402
+from chat_actions_schema import infer_guidance, infer_num_images, infer_seed, infer_steps  # noqa: E402
+from chat_actions_schema import sd_default_settings, sd_ignores_negative_prompt  # noqa: E402
 
 TOOLS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "gimpopenvino", "plugins", "openvino_utils", "tools")
 
@@ -55,8 +62,8 @@ class IntentGuardTests(unittest.TestCase):
 
     def test_unsupported_notes(self):
         joined = " ".join(unsupported_setting_notes("generate a car with 5 inference steps, seed 42 on GPU"))
-        for label in ("inference steps", "seed", "device"):
-            self.assertIn(label, joined)
+        self.assertIn("device", joined)
+        self.assertNotIn("steps", joined)
         self.assertEqual(unsupported_setting_notes("generate a blue car"), [])
         self.assertEqual(unsupported_setting_notes("take two steps back"), [])
 
@@ -103,8 +110,365 @@ class IntentGuardTests(unittest.TestCase):
 
     def test_attach_notes(self):
         action = {"type": "action", "action": "generate_image", "params": {"prompt": "x"}}
-        self.assertIn("inference steps", server.attach_notes(action, "generate x with 5 steps")["notes"][0])
+        self.assertIn("device", server.attach_notes(dict(action), "generate x on the GPU")["notes"][0])
+        self.assertNotIn("notes", server.attach_notes(dict(action), "generate x with 5 steps"))
         self.assertNotIn("notes", server.attach_notes({"type": "reply", "text": "hi"}, "5 steps"))
+
+
+class ModelsQuestionTests(unittest.TestCase):
+    def test_super_resolution_inventory(self):
+        for text in (
+            "what models I have for super resolution",
+            "list my upscaling models",
+            "which super-resolution model is installed",
+            "can we switch between models for upscaling",
+        ):
+            self.assertTrue(is_super_resolution_models_question(text), text)
+        for text in (
+            "use the super resolution model on this image",
+            "upscale this using the best model",
+            "use esrgan to upscale 2x",
+            "what Stable Diffusion models do I have",
+        ):
+            self.assertFalse(is_super_resolution_models_question(text), text)
+
+        with tempfile.TemporaryDirectory() as weights:
+            self.assertIn("No Super Resolution models", format_super_resolution_models(weights))
+            directory = os.path.join(weights, "superresolution-ov")
+            os.mkdir(directory)
+            for filename in ("realesrgan-x4-fp16.xml", "realesrgan-x4-fp16.bin", "single-image-super-resolution-1033.xml"):
+                with open(os.path.join(directory, filename), "w"):
+                    pass
+            reply = format_super_resolution_models(weights)
+            self.assertIn("- esrgan", reply)
+            self.assertNotIn("- sr_1033", reply)
+            self.assertIn("AI Chat can upscale with: esrgan.", reply)
+            with open(os.path.join(directory, "single-image-super-resolution-1033.bin"), "w"):
+                pass
+            reply = format_super_resolution_models(weights)
+            self.assertIn("- sr_1033", reply)
+            self.assertIn("sr_1033 (default), esrgan. Name one to switch", reply)
+
+            context = installed_models_context(weights)
+            self.assertIn("- Stable Diffusion: none", context)
+            self.assertIn("- Super Resolution: esrgan, sr_1033.", context)
+            self.assertIn(context, build_system_prompt(context))
+        self.assertEqual(installed_models_context(""), "")
+        self.assertNotIn("Models installed", build_system_prompt())
+
+    def test_generic_sdxl_is_not_the_base_model(self):
+        self.assertEqual(infer_sd_model("generate a green car using sdxl model"), "sdxl_base_1.0_square")
+        self.assertFalse(names_model_exactly("sdxl_base_1.0_square", "generate a green car using sdxl model"))
+        self.assertTrue(names_model_exactly("sdxl_base_1.0_square", "use sdxl base"))
+        self.assertTrue(names_model_exactly("sdxl_base_1.0_square", "use sdxl 1.0"))
+        self.assertTrue(names_model_exactly("sdxl_turbo_square", "use sdxl turbo"))
+        self.assertEqual(resolve_sd_model("sdxl_base_1.0_square", ["sdxl_turbo_square", "sd_1.5_square_lcm"])[0], "sdxl_turbo_square")
+
+    def test_detection(self):
+        for text in (
+            "which sd models do i have",
+            "What models are installed?",
+            "list the available models",
+            "which model is loaded",
+            "show me my stable diffusion models",
+        ):
+            self.assertTrue(is_models_question(text), text)
+        for text in (
+            "generate a car with the sdxl turbo model",
+            "upscale this using the best model",
+            "which llm model are you using",
+            "what can you do",
+            "make a blue car",
+        ):
+            self.assertFalse(is_models_question(text), text)
+
+    def test_format(self):
+        none = format_installed_models([])
+        self.assertIn("No Stable Diffusion models", none)
+        both = format_installed_models(
+            ["sdxl_turbo_square", "sd_1.5_square_lcm"], loaded="sd_1.5_square_lcm", power_mode_ids=["sd_1.5_square_lcm"]
+        )
+        self.assertIn("Stable Diffusion XL Turbo [Square] [FP16]\n", both + "\n")
+        self.assertIn("Stable Diffusion 1.5 LCM [Square] [FP16] (loaded, power modes)", both)
+        self.assertNotIn("None is loaded", both)
+        unloaded = format_installed_models(["sd_1.5_square_lcm"], loaded=None)
+        self.assertIn("None is loaded", unloaded)
+
+
+class SdSettingsTests(unittest.TestCase):
+    def test_img2img_needs_a_reference_to_the_image(self):
+        wrong = {"type": "action", "action": "img2img", "params": {"prompt": "red fox", "strength": 0.8, "num_images": 3}}
+        fixed = server.resolve_conflict(dict(wrong, params=dict(wrong["params"])), "make 3 images of a red fox")
+        self.assertEqual(fixed["action"], "generate_image")
+        self.assertEqual(fixed["params"]["prompt"], "red fox")
+        self.assertEqual(fixed["params"]["num_images"], 3)
+        self.assertNotIn("strength", fixed["params"])
+        for text in ("turn this into a watercolor", "make it look like a sketch", "transform the layer into a fox"):
+            kept = server.resolve_conflict(dict(wrong, params=dict(wrong["params"])), text)
+            self.assertEqual(kept["action"], "img2img", text)
+
+    def test_extractors(self):
+        self.assertEqual(infer_steps("generate a car in 8 steps"), 8)
+        self.assertEqual(infer_steps("use 12 inference steps"), 12)
+        self.assertEqual(infer_steps("steps: 6"), 6)
+        self.assertIsNone(infer_steps("take two steps back"))
+        self.assertEqual(infer_guidance("guidance 1.5"), 1.5)
+        self.assertEqual(infer_guidance("with cfg scale 7"), 7.0)
+        self.assertIsNone(infer_guidance("generate a car"))
+        self.assertEqual(infer_seed("seed 42"), 42)
+        self.assertEqual(infer_seed("seed=0"), 0)
+        self.assertEqual(infer_seed("use 3 steps and 786 as seed"), 786)
+        user_text = (
+            "create a image of a castle with hge dragons sitting on top of it, make it look realistic "
+            "with birds in the sky and lake. use 3 steps and seed as 865"
+        )
+        self.assertEqual((infer_steps(user_text), infer_seed(user_text)), (3, 865))
+        self.assertEqual(infer_seed("seed set to 9"), 9)
+        self.assertEqual(infer_steps("steps as 6"), 6)
+        self.assertEqual(infer_guidance("guidance as 1.5"), 1.5)
+        self.assertEqual(infer_seed("with 786 as the seed"), 786)
+        self.assertEqual(infer_seed("seed number 12"), 12)
+        self.assertEqual(infer_seed("use 3 steps and seed as 865"), 865)
+        self.assertEqual(infer_seed("set the seed to 5"), 5)
+        self.assertEqual(infer_seed("seed set to 9"), 9)
+        self.assertIsNone(infer_seed("random seed, 3 images"))
+        self.assertEqual(infer_seed("4 steps and seed 7"), 7)
+        self.assertEqual(infer_steps("use 3 steps and 786 as seed"), 3)
+        self.assertIsNone(infer_seed("make 3 images with a random seed"))
+        self.assertIsNone(infer_seed("a random seed please"))
+        self.assertEqual(infer_num_images("make 3 images of a cat"), 3)
+        self.assertEqual(infer_num_images("give me four variations"), 4)
+        self.assertIsNone(infer_num_images("generate an image"))
+
+    def test_stated_settings_keep_zero(self):
+        stated = server.stated_settings("generate a cat with seed 0, 8 steps, 2 images, guidance 1.5")
+        self.assertEqual(stated, {"steps": 8, "guidance": 1.5, "seed": 0, "num_images": 2})
+
+    def test_validation_limits(self):
+        ok, cleaned = validate_action("generate_image", {"prompt": "x", "steps": 8, "seed": 0, "num_images": 2})
+        self.assertTrue(ok)
+        self.assertEqual((cleaned["steps"], cleaned["seed"], cleaned["num_images"]), (8, 0, 2))
+        self.assertFalse(validate_action("generate_image", {"prompt": "x", "num_images": 20})[0])
+        self.assertFalse(validate_action("generate_image", {"prompt": "x", "steps": 0})[0])
+        self.assertNotIn("steps", validate_action("generate_image", {"prompt": "x"})[1])
+
+    def test_describe_shows_stated_settings(self):
+        params = {"prompt": "a cat", "num_images": 3, "steps": 8, "guidance": 1.5, "seed": 0}
+        self.assertEqual(
+            describe_action("generate_image", params),
+            'Generate a new image: "a cat", 3 images, 8 steps, guidance 1.5, seed 0',
+        )
+        self.assertEqual(describe_action("generate_image", {"prompt": "a cat", "num_images": 1}), 'Generate a new image: "a cat"')
+
+    def test_model_defaults(self):
+        self.assertEqual(sd_default_settings("sd_1.5_square_lcm"), (4, 7.5))
+        self.assertEqual(sd_default_settings("sdxl_turbo_square"), (2, 0.1))
+        self.assertEqual(sd_default_settings("sd_3.5_med_turbo_square"), (6, 0.8))
+        self.assertEqual(sd_default_settings("sd_1.5_square"), (20, 7.5))
+        self.assertTrue(sd_ignores_negative_prompt("sdxl_base_1.0_square"))
+        self.assertFalse(sd_ignores_negative_prompt("sd_1.5_square"))
+
+    def test_server_applies_stated_settings_per_request(self):
+        class Stub(server.LocalBackend):
+            def __init__(self):
+                self.sticky = {}
+
+        def gen(stub, prompt, text):
+            return stub._apply_user_settings(
+                {"type": "action", "action": "generate_image", "params": {"prompt": prompt}}, text
+            )["params"]
+
+        stub = Stub()
+        llm_guess = {"type": "action", "action": "generate_image", "params": {"prompt": "a cat", "steps": 50, "seed": 7}}
+        result = stub._apply_user_settings(dict(llm_guess, params=dict(llm_guess["params"])), "a cat")
+        self.assertNotIn("steps", result["params"])  # the LLM's guesses are dropped
+        self.assertNotIn("seed", result["params"])
+
+        first = gen(stub, "a cat", "a cat with seed 0, 3 images in power efficiency mode using sdxl turbo")
+        self.assertEqual((first["seed"], first["num_images"]), (0, 3))
+        self.assertEqual((first["model"], first["power_mode"]), ("sdxl_turbo_square", "best power efficiency"))
+
+        again = gen(stub, "a dog", "a dog")
+        for key in ("seed", "num_images", "steps", "guidance"):
+            self.assertNotIn(key, again, key)  # these apply to one request only
+        self.assertEqual((again["model"], again["power_mode"]), ("sdxl_turbo_square", "best power efficiency"))
+
+        changed = gen(stub, "a fox", "a fox with sd 1.5 in balanced mode")
+        self.assertEqual((changed["model"], changed["power_mode"]), ("sd_1.5_square", "balanced"))
+        self.assertEqual(gen(stub, "a cow", "a cow")["model"], "sd_1.5_square")
+
+        stub.sticky = {}  # what "New chat" does
+        self.assertNotIn("model", gen(stub, "a hen", "a hen"))
+
+    def test_user_prompt_is_kept_as_written(self):
+        from chat_actions_schema import user_prompt
+
+        self.assertEqual(user_prompt("generate a red car realistic"), "a red car realistic")
+        self.assertEqual(user_prompt("create a realistic green car"), "a realistic green car")
+        self.assertEqual(
+            user_prompt(
+                "use lcm to generate red car with dog sitting in it and use best power effieciency, "
+                "seed as 9865 with 8 steps"
+            ),
+            "red car with dog sitting in it",
+        )
+        self.assertEqual(
+            user_prompt(
+                "create a image of a castle with hge dragons sitting on top of it, make it look realistic "
+                "with birds in the sky and lake. use 3 steps and seed as 865"
+            ),
+            "a castle with hge dragons sitting on top of it, make it look realistic with birds in the sky and lake",
+        )
+        self.assertEqual(user_prompt("make 3 images of a red fox"), "a red fox")
+        self.assertEqual(user_prompt("generate a powerful dragon"), "a powerful dragon")
+        # Follow-ups and non-commands are left to the LLM, which has the chat history.
+        self.assertIsNone(user_prompt("make it red"))
+        self.assertIsNone(user_prompt("now make it blue"))
+        self.assertIsNone(user_prompt("a red car"))
+
+        class Stub(server.LocalBackend):
+            def __init__(self):
+                self.sticky = {}
+
+        llm = {"type": "action", "action": "generate_image", "params": {"prompt": "a red car"}}
+        result = Stub()._apply_user_settings(json.loads(json.dumps(llm)), "generate a red car realistic")
+        self.assertEqual(result["params"]["prompt"], "a red car realistic")
+        followup = Stub()._apply_user_settings(json.loads(json.dumps(llm)), "make it red")
+        self.assertEqual(followup["params"]["prompt"], "a red car")
+
+    def test_super_resolution_scale_handling(self):
+        class Stub(server.LocalBackend):
+            def __init__(self):
+                self.sticky = {}
+
+        def run(text, **params):
+            result = {"type": "action", "action": "super_resolution", "params": dict(params)}
+            return Stub()._apply_user_settings(result, text)
+
+        # The LLM's unrequested scale is dropped, so validation fills the default.
+        self.assertNotIn("scale", run("upsacle this image", scale=4)["params"])
+        self.assertEqual(run("upscale this 3x", scale=2)["params"]["scale"], 3)
+        # Out of range is clamped to 4 with a note.
+        clamped = run("upscale this 8x", scale=4)
+        self.assertEqual(clamped["params"]["scale"], 4)
+        self.assertTrue(any("8x" in note for note in clamped["notes"]))
+        self.assertNotIn("notes", run("upscale this 2x"))
+
+    def test_explicit_upscale_recovers_from_invalid_model_output(self):
+        reply = server.parse_model_text('Here are external instructions: {"action":"upscale_with_esrgan","params":{}}')
+        self.assertEqual(reply["type"], "reply")
+
+        backend = server.LocalBackend.__new__(server.LocalBackend)
+        backend.sticky = {}
+        result = backend._apply_user_settings(reply, "use esrgan to upscale 2x")
+        self.assertEqual(result, {
+            "type": "action", "action": "super_resolution", "params": {"scale": 2, "sr_model": "esrgan"},
+        })
+        self.assertEqual(server.resolve_conflict(reply, "can I use esrgan to upscale 2x?"), reply)
+
+    def test_super_resolution_model_choice(self):
+        from chat_actions_schema import describe_action, infer_sr_model
+
+        self.assertEqual(infer_sr_model("upscale 2x with esrgan"), "esrgan")
+        self.assertEqual(infer_sr_model("use Real-ESRGAN"), "esrgan")
+        self.assertEqual(infer_sr_model("switch back to sr_1033"), "sr_1033")
+        self.assertIsNone(infer_sr_model("upscale this, seed 1033"))
+
+        class Stub(server.LocalBackend):
+            def __init__(self):
+                self.sticky = {}
+
+        stub = Stub()
+
+        def run(text, **params):
+            result = {"type": "action", "action": "super_resolution", "params": dict(params)}
+            return stub._apply_user_settings(result, text)["params"]
+
+        # The LLM can't pick a model the user didn't name; a named one carries over.
+        self.assertNotIn("sr_model", run("upscale this", sr_model="esrgan"))
+        self.assertEqual(run("upscale 2x with esrgan")["sr_model"], "esrgan")
+        self.assertEqual(run("upscale this 3x")["sr_model"], "esrgan")
+
+        ok, params = validate_action("super_resolution", {})
+        self.assertEqual(params["sr_model"], "sr_1033")
+        self.assertFalse(validate_action("super_resolution", {"sr_model": "sr_1032"})[0])
+        self.assertEqual(describe_action("super_resolution", {"scale": 2, "sr_model": "esrgan"}), "Super resolution x2 with esrgan")
+
+    def test_misspelled_power_mode(self):
+        from chat_actions_schema import infer_power_mode, mentions_power_topic
+
+        text = "use lcm to generate red car with dog sitting in it and use best power effieciency, seed as 9865"
+        self.assertEqual(infer_power_mode(text), "best power efficiency")
+        self.assertTrue(mentions_power_topic("run it on the best perfomance setting"))
+        self.assertFalse(mentions_power_topic("a red car with a dog sitting in it"))
+
+        class Stub(server.LocalBackend):
+            def __init__(self):
+                self.sticky = {}
+
+        llm = {"type": "action", "action": "generate_image", "params": {"prompt": "a car", "power_mode": "balanced"}}
+        kept = Stub()._apply_user_settings(json.loads(json.dumps(llm)), "a car, use the ballanced thing")
+        self.assertEqual(kept["params"]["power_mode"], "balanced")
+        dropped = Stub()._apply_user_settings(json.loads(json.dumps(llm)), "a car")
+        self.assertNotIn("power_mode", dropped["params"])
+
+    def test_llm_numbers_used_only_when_written_by_user(self):
+        class Stub(server.LocalBackend):
+            def __init__(self):
+                self.sticky = {}
+
+        def run(text, **llm_params):
+            params = dict(prompt="a cat", **llm_params)
+            result = Stub()._apply_user_settings({"type": "action", "action": "generate_image", "params": params}, text)
+            return result["params"]
+
+        # A phrasing no regex covers: the LLM's value is kept because the user wrote it.
+        kept = run("a cat, run it for 7 iterations of denoising, rng 99", steps=7, seed=99)
+        self.assertEqual((kept.get("steps"), kept.get("seed")), (7, 99))
+        # Invented, out-of-range, or fractional values are dropped.
+        dropped = run("a cat with 12 whiskers", steps=50, seed=5000000000, guidance=3.5, num_images=1)
+        for key in ("steps", "seed", "guidance", "num_images"):
+            self.assertNotIn(key, dropped, key)
+        # "3" is not a standalone number inside "33".
+        self.assertNotIn("steps", run("a cat number 33", steps=3))
+        self.assertEqual(run("a cat, cfg of 4.5 maybe", guidance=4.5).get("guidance"), 4.5)
+
+
+class SegmentationModelTests(unittest.TestCase):
+    def test_selection_and_confirmation(self):
+        from chat_actions_schema import describe_action
+
+        backend = server.LocalBackend.__new__(server.LocalBackend)
+        backend.sticky = {}
+        for text, expected in (
+            ("segment this image", "deeplabv3"),
+            ("segment this with semantic-segmentation-adas-0001", "sseg-adas-0001"),
+            ("segment this image", "sseg-adas-0001"),
+            ("segment using DeepLab v3", "deeplabv3"),
+        ):
+            with self.subTest(text=text, expected=expected):
+                proposal = {"type": "action", "action": "segment", "params": {"seg_model": "sseg-adas-0001"}}
+                result = backend._apply_user_settings(proposal, text)
+                valid, params = validate_action("segment", result["params"])
+                self.assertTrue(valid)
+                self.assertEqual(params["seg_model"], expected)
+                self.assertIn(expected, describe_action("segment", params))
+        self.assertFalse(validate_action("segment", {"seg_model": "unknown"})[0])
+
+    def test_installed_models_require_both_weight_files(self):
+        from pathlib import Path
+        from chat_actions_schema import installed_seg_models
+
+        with tempfile.TemporaryDirectory() as weights:
+            directory = Path(weights) / "semseg-ov"
+            directory.mkdir()
+            (directory / "deeplabv3.xml").touch()
+            (directory / "deeplabv3.bin").touch()
+            (directory / "semantic-segmentation-adas-0001.xml").touch()
+            self.assertEqual(installed_seg_models(weights), ["deeplabv3"])
+            (directory / "semantic-segmentation-adas-0001.bin").touch()
+            self.assertEqual(installed_seg_models(weights), ["deeplabv3", "sseg-adas-0001"])
+            self.assertIn("Semantic Segmentation: deeplabv3, sseg-adas-0001", installed_models_context(weights))
 
 
 class ModelSelectionTests(unittest.TestCase):

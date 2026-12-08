@@ -29,7 +29,16 @@ from gi.repository import Gimp, GLib, Gtk, Pango
 
 from tools.tools_utils import ChatOptionCache
 from tools.llm_model_manager import LLM_PRESETS, get_installed_llms
-from tools.chat_actions_schema import describe_action, validate_action
+from tools.chat_actions_schema import (
+    describe_action,
+    installed_sd_models,
+    format_super_resolution_models,
+    is_models_question,
+    is_super_resolution_models_question,
+    names_model_exactly,
+    resolve_sd_model,
+    validate_action,
+)
 import chat_dispatch
 
 HOST = "127.0.0.1"
@@ -95,6 +104,8 @@ class AIChatWindow(Gtk.Window):
         self.pending_action = None
         self._action_marks = None
         self._action_text = ""
+        self._model_notes_shown = set()
+        self._last_user_text = ""
 
         self.connect("delete-event", self._on_close)
         self.connect("focus-in-event", lambda *_a: self._refresh_images())
@@ -140,6 +151,10 @@ class AIChatWindow(Gtk.Window):
         self.log_buffer = self.log_view.get_buffer()
         self._create_log_tags()
         scroller.add(self.log_view)
+        self._stick_to_bottom = True
+        log_adjustment = scroller.get_vadjustment()
+        log_adjustment.connect("value-changed", self._on_log_scrolled)
+        log_adjustment.connect("changed", self._on_log_range_changed)
         root.pack_start(scroller, True, True, 0)
 
         self.pending_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -214,6 +229,14 @@ class AIChatWindow(Gtk.Window):
     def _scroll_to_end(self):
         self.log_view.scroll_to_mark(self._end_mark, 0.0, False, 0, 0)
         return False
+
+    def _on_log_scrolled(self, adjustment):
+        self._stick_to_bottom = adjustment.get_value() >= adjustment.get_upper() - adjustment.get_page_size() - 4
+
+    def _on_log_range_changed(self, adjustment):
+        # The confirm card shrinks the log area without scrolling it, which would hide the last line.
+        if self._stick_to_bottom:
+            adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
 
     def _log(self, role, text, nested=False):
         """Append an entry. Roles: user, assistant, system, note, result, error."""
@@ -351,6 +374,7 @@ class AIChatWindow(Gtk.Window):
         env = dict(os.environ)
         env.pop("ANTHROPIC_API_KEY", None)
         env["GIMP_OV_CHAT_TOKEN"] = token
+        env["GIMP_OV_WEIGHT_PATH"] = self.config_path_output["weight_path"]
 
         if backend == "local":
             model_dir = self.chat_cache.get("llm_model_dir")
@@ -488,7 +512,9 @@ class AIChatWindow(Gtk.Window):
         text = self.entry.get_text().strip()
         if not text or self.busy:
             return
-        if not self.backend_ready:
+        sr_models = is_super_resolution_models_question(text)
+        answer_here = sr_models or is_models_question(text)
+        if not answer_here and not self.backend_ready:
             self._log("system", "No chat backend is running yet. Configure one in Settings.")
             return
         if self.pending_action:
@@ -498,6 +524,14 @@ class AIChatWindow(Gtk.Window):
             self._report_action_result("The user sent a new message instead of running this action.", False)
         self.entry.set_text("")
         self._log("user", text)
+        self._last_user_text = text
+        if sr_models:
+            self._log("assistant", format_super_resolution_models(self.config_path_output["weight_path"]))
+            return
+        if answer_here:
+            # Answered from the installed-model list; a small local LLM gets this wrong.
+            self._log("assistant", chat_dispatch.installed_models_reply(self.config_path_output))
+            return
         self._set_busy(True, "Thinking...")
 
         def worker():
@@ -524,12 +558,36 @@ class AIChatWindow(Gtk.Window):
                 self._log("error", f"The assistant proposed an invalid action: {cleaned}{hint}")
                 self._report_action_result(f"Invalid action parameters: {cleaned}", True)
                 return False
+            error, model_note = self._resolve_requested_model(cleaned)
+            if error:
+                self._log("error", error)
+                self._report_action_result(error, True)
+                return False
             self._set_pending(action, cleaned)
+            if model_note:
+                self._log("note", model_note)
             for note in result.get("notes", []):
                 self._log("note", note)
         else:
             self._log("error", result.get("text") or "Unknown response from chat backend.")
         return False
+
+    def _resolve_requested_model(self, params):
+        """Swap a requested SD model for the installed one that will run; returns (error, note)."""
+        requested = params.get("model")
+        if not requested:
+            return None, None
+        installed = installed_sd_models(self.config_path_output["weight_path"])
+        model, note = resolve_sd_model(requested, installed)
+        if model is None:
+            return note, None
+        params["model"] = model
+        if model != requested and (requested, model) not in self._model_notes_shown:
+            # The requested model can carry over between requests; say this once, not every time.
+            self._model_notes_shown.add((requested, model))
+            if names_model_exactly(requested, self._last_user_text):
+                return None, note.strip(" ()")
+        return None, None
 
     def _on_confirm_clicked(self, *_args):
         if not self.pending_action or self.busy:
@@ -604,6 +662,7 @@ class AIChatWindow(Gtk.Window):
         self._clear_pending()
         self.log_buffer.set_text("")
         self._close_action()
+        self._model_notes_shown.clear()
         self._log("system", "Started a new conversation.")
         if self.backend_ready:
             def worker():
