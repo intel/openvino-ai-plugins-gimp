@@ -18,6 +18,7 @@ Secrets never travel on the command line (visible to every local user):
 """
 import hmac
 import os
+import re
 import sys
 import json
 import socket
@@ -35,19 +36,66 @@ from chat_actions_schema import (
     detect_conflict,
     fill_defaults,
     infer_power_mode,
+    infer_guidance,
+    infer_num_images,
     infer_scale,
+    requested_scale,
     infer_sd_model,
+    infer_seed,
+    infer_seg_model,
+    infer_sr_model,
+    infer_steps,
+    installed_models_context,
     is_capability_question,
     is_help_question,
+    mentions_power_topic,
+    POWER_MODES,
+    refers_to_existing_image,
     unsupported_setting_notes,
+    user_prompt,
 )
 
 # Settings read straight from the user's words; small local LLMs drop or invent these.
-USER_SETTING_EXTRACTORS = (("power_mode", infer_power_mode), ("model", infer_sd_model))
+USER_SETTING_EXTRACTORS = (
+    ("power_mode", infer_power_mode),
+    ("model", infer_sd_model),
+    ("steps", infer_steps),
+    ("guidance", infer_guidance),
+    ("seed", infer_seed),
+    ("num_images", infer_num_images),
+    ("scale", infer_scale),
+    ("sr_model", infer_sr_model),
+    ("seg_model", infer_seg_model),
+)
 
 
 def stated_settings(text):
-    return {key: value for key, extract in USER_SETTING_EXTRACTORS if (value := extract(text))}
+    return {key: value for key, extract in USER_SETTING_EXTRACTORS if (value := extract(text)) is not None}
+
+
+# Everything else applies to one request only; these stay until the user asks for a different one.
+STICKY_SETTINGS = ("model", "power_mode", "sr_model", "seg_model")
+
+
+def model_context():
+    return installed_models_context(os.environ.get("GIMP_OV_WEIGHT_PATH", ""))
+
+
+def llm_number_if_stated(value, spec, text):
+    # Accept the LLM's number only when it is in range and written in the user's message.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if spec.get("type") == "integer":
+        if value != int(value):
+            return None
+        value = int(value)
+    if "enum" in spec and value not in spec["enum"]:
+        return None
+    low, high = spec.get("minimum"), spec.get("maximum")
+    if (low is not None and value < low) or (high is not None and value > high):
+        return None
+    written = rf"(?<![\d.]){re.escape(f'{value:g}' if isinstance(value, float) else str(value))}(?![\d]|\.\d)"
+    return value if re.search(written, text or "") else None
 
 
 CLARIFY_TEXT = (
@@ -60,10 +108,26 @@ HELP_TEXT = (
 )
 
 
+def without_missing_source(result, text):
+    """img2img needs a source image; a plain 'make/draw ...' request is text-to-image whatever the model picked."""
+    if result.get("action") != "img2img" or refers_to_existing_image(text):
+        return result
+    allowed = ACTIONS["generate_image"]["params"]
+    params = {k: v for k, v in (result.get("params") or {}).items() if k in allowed}
+    return dict(result, action="generate_image", params=fill_defaults("generate_image", params))
+
+
 def resolve_conflict(result, text, retry=None):
     """Fix an action that contradicts the user's words (e.g. 'generate a car' proposed as super resolution)."""
     if is_capability_question(text):
         return {"type": "reply", "text": HELP_TEXT}
+    if result.get("type") == "reply" and not text.rstrip().endswith("?") and re.match(
+        r"\s*(?:please\s+)?(?:up[\s-]?scale\b|use\s+[^.!?,;]+?\s+to\s+up[\s-]?scale\b)", text, re.IGNORECASE
+    ):
+        model = infer_sr_model(text)
+        if model:
+            params = {"sr_model": model, "scale": infer_scale(text)}
+            return {"type": "action", "action": "super_resolution", "params": fill_defaults("super_resolution", params)}
     if result.get("type") == "reply" and result.get("text", "").strip(" `'\".").lower() in ACTIONS:
         # The model answered with a bare action name, which is no answer at all.
         return {"type": "reply", "text": HELP_TEXT if is_help_question(text) else CLARIFY_TEXT}
@@ -71,6 +135,7 @@ def resolve_conflict(result, text, retry=None):
         return result
     if is_help_question(text):
         return {"type": "reply", "text": HELP_TEXT}
+    result = without_missing_source(result, text)
     expected = detect_conflict(result["action"], text)
     if expected is None:
         return result
@@ -82,13 +147,21 @@ def resolve_conflict(result, text, retry=None):
         return {"type": "action", "action": expected, "params": fill_defaults(expected, params)}
     retried = retry(f"{text}\n(Use the generate_image action.)") if retry else None
     if retried and retried.get("type") == "action" and retried["action"] in ("generate_image", "img2img"):
-        return retried
+        return without_missing_source(retried, text)
     return {"type": "reply", "text": CLARIFY_TEXT}
 
 
 def attach_notes(result, text):
     if result.get("type") == "action":
+        if result.get("action") == "generate_image":
+            own = user_prompt(text)
+            if own:
+                result.setdefault("params", {})["prompt"] = own  # never paraphrase what the user wrote
         notes = unsupported_setting_notes(text)
+        asked = requested_scale(text) if result.get("action") == "super_resolution" else None
+        if asked is not None and asked > 4:
+            result.setdefault("params", {})["scale"] = 4
+            notes.append(f"Note: super resolution supports 1x to 4x, so {asked}x was changed to 4x.")
         if notes:
             result["notes"] = notes
     return result
@@ -184,7 +257,7 @@ class LocalBackend:
 
         log.info(f"Loading local chat LLM from {model_dir} on {device}...")
         self.pipe = ov_genai.LLMPipeline(model_dir, device)
-        self.prefs = {}
+        self.sticky = {}
 
         self.plain_config = self.pipe.get_generation_config()
         self.plain_config.max_new_tokens = 512
@@ -208,7 +281,7 @@ class LocalBackend:
 
     def _start_chat(self):
         self.turns = 0
-        self.pipe.start_chat(build_system_prompt())
+        self.pipe.start_chat(build_system_prompt(model_context()))
 
     def _generate(self, text):
         try:
@@ -240,16 +313,26 @@ class LocalBackend:
         return parse_model_text(self._generate(hinted_text))
 
     def _apply_user_settings(self, result, text):
-        # The user's own words (remembered for this conversation) decide; the LLM's guesses are dropped.
+        # Stated settings win, then the LLM's number if the user wrote it; model and power mode carry over.
         result = resolve_conflict(result, text, self._retry)
-        self.prefs.update(stated_settings(text))
+        stated = stated_settings(text)
+        llm_power = (result.get("params") or {}).get("power_mode")
+        if "power_mode" not in stated and llm_power in POWER_MODES and mentions_power_topic(text):
+            stated["power_mode"] = llm_power  # the user's wording was too unusual for the regex
+        self.sticky.update({k: v for k, v in stated.items() if k in STICKY_SETTINGS})
         if result.get("type") == "action":
             action_params = ACTIONS[result["action"]]["params"]
+            llm_params = result.get("params") or {}
             for key, _extract in USER_SETTING_EXTRACTORS:
                 if key not in action_params:
                     continue
-                if key in self.prefs:
-                    result["params"][key] = self.prefs[key]
+                value = stated.get(key)
+                if value is None and key not in STICKY_SETTINGS:
+                    value = llm_number_if_stated(llm_params.get(key), action_params[key], text)
+                if value is None:
+                    value = self.sticky.get(key)
+                if value is not None:
+                    result["params"][key] = value
                 else:
                     result["params"].pop(key, None)
         return attach_notes(result, text)
@@ -262,10 +345,10 @@ class LocalBackend:
             self.pipe.finish_chat()
         except Exception:
             pass
+        self.sticky = {}
         self._start_chat()
 
     def reset(self):
-        self.prefs = {}
         self._restart()
 
     def shutdown(self):
@@ -295,6 +378,7 @@ class ClaudeBackend:
         self.api_key = api_key
         self.tools = build_claude_tools()
         self.history = []
+        self.sticky = {}
         self.pending_tool_use_ids = []
         self.tool_results = {}
         self.model = self._resolve_model(model)
@@ -382,7 +466,7 @@ class ClaudeBackend:
                 json={
                     "model": self.model,
                     "max_tokens": 1024,
-                    "system": self.SYSTEM_PROMPT,
+                    "system": "\n\n".join(filter(None, (self.SYSTEM_PROMPT, model_context()))),
                     "tools": self.tools,
                     "tool_choice": {"type": "auto"},
                     "messages": self.history,
@@ -406,9 +490,21 @@ class ClaudeBackend:
             first = tool_uses[0]
             params = dict(first.get("input")) if isinstance(first.get("input"), dict) else {}
             action_params = ACTIONS.get(first.get("name"), {}).get("params", {})
-            for key, value in stated_settings(text).items():
+            stated = stated_settings(text)
+            for key, value in stated.items():
                 if key in action_params:
                     params[key] = value
+            self.sticky.update({k: v for k, v in stated.items() if k in STICKY_SETTINGS})
+            for key in STICKY_SETTINGS:
+                if key in action_params:
+                    if key == "seg_model" and key not in stated:
+                        params.pop(key, None)
+                        if key in self.sticky:
+                            params[key] = self.sticky[key]
+                    elif params.get(key):
+                        self.sticky[key] = params[key]
+                    elif key in self.sticky:
+                        params[key] = self.sticky[key]
             return attach_notes(
                 resolve_conflict(
                     {"type": "action", "action": first.get("name"), "params": params, "text": reply_text}, text
@@ -419,6 +515,7 @@ class ClaudeBackend:
         return {"type": "reply", "text": reply_text or "(no response)"}
 
     def reset(self):
+        self.sticky = {}
         self.history = []
         self.pending_tool_use_ids = []
         self.tool_results = {}
