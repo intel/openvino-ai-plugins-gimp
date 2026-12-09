@@ -487,10 +487,14 @@ def build_system_prompt(context=""):
     """System prompt used to constrain the *local* GenAI LLM to strict JSON output."""
     lines = [
         "You are an assistant embedded in a GIMP image-editing plugin.",
-        "The user will describe, in natural language, something they want to do to "
-        "their image. You must decide whether it maps to one of the following "
-        "actions, and reply with ONLY a single JSON object (no prose, no markdown "
-        "fences) describing your decision.",
+        "Most messages are questions or chat, and you answer those with a reply. "
+        "Choose an action ONLY when the user orders you to carry out a task right "
+        "now, for example 'upscale this 2x' or 'draw a cat'. A question is never an "
+        "order: if the message asks what, which, how, why, whether, or starts with "
+        "can/is/does/are, or asks about models, options or how something works, "
+        "reply with an answer, even when it mentions generating, upscaling or "
+        "segmenting. Answer from the installed-model facts at the end.",
+        "Reply with ONLY a single JSON object (no prose, no markdown fences).",
         "",
         "Available actions:",
     ]
@@ -512,6 +516,32 @@ def build_system_prompt(context=""):
     if context:
         lines += ["", context]
     return "\n".join(lines)
+
+
+# For local models that cannot enforce the JSON grammar: one cheap word decides question vs. command first.
+INTENT_SYSTEM_PROMPT = (
+    "You sort messages sent to an assistant inside the GIMP image editor. The assistant can generate, upscale and "
+    "segment images, and can answer questions about itself and its models.\n"
+    "Answer with exactly one word: QUESTION or COMMAND.\n"
+    "COMMAND means the user orders the assistant to do a task on an image right now.\n"
+    "QUESTION means anything else: asking for information, options, lists, advice or how something works, "
+    "or chatting. Words like what, which, how, why, is there, are there, can this tool, do I have make it a QUESTION.\n"
+    "Examples:\n"
+    "what does the blur feature do? -> QUESTION\n"
+    "is it possible to render at a different size? -> QUESTION\n"
+    "how do I zoom in on a scan? -> QUESTION\n"
+    "can this tool remove backgrounds? -> QUESTION\n"
+    "thank you -> QUESTION\n"
+    "paint a red barn in a field -> COMMAND\n"
+    "enlarge this 3x -> COMMAND\n"
+    "outline the objects in this photo -> COMMAND\n"
+    "could you draw a robot? -> COMMAND\n"
+)
+
+
+def is_command_intent(raw):
+    """True only when the intent step answered COMMAND; anything unclear is treated as a question (safe)."""
+    return str(raw).strip().upper().startswith("COMMAND")
 
 
 def build_claude_tools():
@@ -597,9 +627,21 @@ def detect_conflict(action, text):
 _QUESTION = r"^\s*(what|which|how|who|why|when|where|can you|could you|do you|does|is|are)\b|\?\s*$"
 
 
+_POLITE_REQUEST = (
+    r"^\s*(?:please\s+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?"
+    r"(?!tell\b|explain\b|show\b|list\b|describe\b|help\b|do\b|give\s+me\b)[a-z]+"
+)
+
+
+def is_polite_request(text):
+    return bool(re.search(_POLITE_REQUEST, (text or "").lower()))
+
+
 def is_help_question(text):
     """A question that names no action (e.g. 'what can you do?'); it should get a reply, not an action."""
     lowered = (text or "").lower()
+    if is_polite_request(lowered):
+        return False  # 'could you make this bigger?' is a request
     return bool(re.search(_QUESTION, lowered)) and not any(re.search(p, lowered) for p in _ACTION_WORDS.values())
 
 
@@ -626,10 +668,21 @@ def refers_to_existing_image(text):
     return bool(re.search(_EXISTING_IMAGE, (text or "").lower()))
 
 
+_SOURCE_IMAGE = (
+    r"\b(this|that|my|current|selected|existing)\s+(image|picture|photo|layer|canvas)\b"
+    r"|\b(restyle|img2img)\b|\bimage[\s-]*to[\s-]*image\b"
+)
+
+
+def names_source_image(text):
+    """Stricter than refers_to_existing_image: only wording that clearly points at the user's own image."""
+    return bool(re.search(_SOURCE_IMAGE, (text or "").lower()))
+
+
 _MODELS_WORD = r"\bmodels?\b"
 _MODELS_ASKING = r"\b(which|what|list|show|installed|available|have|loaded|using)\b"
 _NOT_SD_MODELS = r"\b(llm|chat\s+model|qwen|phi)\b"
-_SR_MODEL_TOPIC = r"\b(?:super[\s-]*resolution|up[\s-]?scaling)\b"
+_SR_MODEL_TOPIC = r"\b(?:super[\s-]*resolution|up[\s-]?scal(?:e|es|ed|ing))\b"
 _MODEL_INVENTORY_LEAD = (
     r"^\s*(?:(?:please\s+)?(?:what|which|list|show)\b|do\s+i\s+have\b"
     r"|(?:can|could)\s+(?:i|we|you)\s+switch\s+(?:between\s+)?models?\b)"

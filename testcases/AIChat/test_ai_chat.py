@@ -39,6 +39,7 @@ from chat_actions_schema import sd_default_settings, sd_ignores_negative_prompt 
 from chat_actions_schema import sd_max_guidance, sd_supports_img2img  # noqa: E402
 from chat_actions_schema import fit_sd_size, infer_height, infer_size, infer_width, sd_size_rules  # noqa: E402
 from chat_actions_schema import refresh_local_sd_models, sd_model_name  # noqa: E402
+from chat_actions_schema import is_command_intent  # noqa: E402
 
 TOOLS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "gimpopenvino", "plugins", "openvino_utils", "tools")
 
@@ -126,12 +127,18 @@ class ModelsQuestionTests(unittest.TestCase):
             "list my upscaling models",
             "which super-resolution model is installed",
             "can we switch between models for upscaling",
+            "what models are there for upscale",
+            "what models are installed for upscale?",
+            "which models can upscale",
         ):
             self.assertTrue(is_super_resolution_models_question(text), text)
         for text in (
             "use the super resolution model on this image",
             "upscale this using the best model",
             "use esrgan to upscale 2x",
+            "use esrgan and upscale by 2",
+            "what is the best way to upscale this?",
+            "upscale this using the best model",
             "what Stable Diffusion models do I have",
         ):
             self.assertFalse(is_super_resolution_models_question(text), text)
@@ -159,6 +166,12 @@ class ModelsQuestionTests(unittest.TestCase):
             self.assertIn(context, build_system_prompt(context))
         self.assertEqual(installed_models_context(""), "")
         self.assertNotIn("Models installed", build_system_prompt())
+
+    def test_prompt_makes_reply_the_default_for_questions(self):
+        # Measured on the local model: wording like this cut question->action mistakes the most.
+        prompt = build_system_prompt()
+        self.assertIn("A question is never an order", prompt)
+        self.assertIn("ONLY when the user orders you", prompt)
 
     def test_generic_sdxl_is_not_the_base_model(self):
         self.assertEqual(infer_sd_model("generate a green car using sdxl model"), "sdxl_base_1.0_square")
@@ -801,6 +814,36 @@ class SchemaTests(unittest.TestCase):
 
 
 class ParseModelTextTests(unittest.TestCase):
+    def test_action_nested_in_reply_text_is_unwrapped(self):
+        text = '{"reply":"{\\"action\\":\\"segment\\",\\"params\\":{}}"}'
+        result = server.parse_model_text(text)
+        self.assertEqual((result["type"], result["action"]), ("action", "segment"))
+
+    def test_reply_mentioning_json_stays_a_reply(self):
+        result = server.parse_model_text('{"reply": "Say {\\"action\\": \\"x\\"} to me"}')
+        self.assertEqual(result["type"], "reply")
+
+    def test_polite_requests_are_not_help_questions(self):
+        for text in ("could you segment this image?", "would you make an image of a dog?", "can you make this bigger?"):
+            self.assertFalse(is_help_question(text), text)
+        for text in ("what can you do?", "can you tell me about the models?", "could you explain guidance?"):
+            self.assertTrue(is_help_question(text), text)
+
+    def test_restyling_the_users_image_is_img2img(self):
+        generate = {"type": "action", "action": "generate_image", "params": {"prompt": "cartoon", "width": 512}}
+        for text in ("give this photo a cartoon look", "make this photo look like a painting",
+                     "restyle my layer as an oil painting"):
+            result = server.resolve_conflict(dict(generate), text)
+            self.assertEqual(result["action"], "img2img", text)
+            self.assertNotIn("width", result["params"], text)  # img2img has no size setting
+            self.assertIn("strength", result["params"], text)
+        for text in ("draw a cat", "a picture of two cats playing", "generate a blue car"):
+            self.assertEqual(server.resolve_conflict(dict(generate), text)["action"], "generate_image", text)
+
+    def test_intent_answer_defaults_to_question(self):
+        self.assertTrue(is_command_intent(" COMMAND"))
+        for raw in ("QUESTION", "", "maybe", "I think so"):
+            self.assertFalse(is_command_intent(raw), raw)
     def test_action(self):
         result = server.parse_model_text('{"action": "segment", "params": {}}')
         self.assertEqual(result["type"], "action")

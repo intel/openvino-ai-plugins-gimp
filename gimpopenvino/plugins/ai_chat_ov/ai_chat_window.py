@@ -49,6 +49,7 @@ BACKEND_START_TIMEOUT_S = 600
 CHAT_TIMEOUT_S = 180
 IMAGE_ACTIONS = ("img2img", "super_resolution", "segment")
 MAX_MSG_BYTES = 1 << 20
+BOTTOM_SLACK_PX = 16  # more than the log's 8px bottom margin, which keeps a pinned log slightly short of its end
 
 
 def _send_msg(conn, obj):
@@ -153,9 +154,9 @@ class AIChatWindow(Gtk.Window):
         self._create_log_tags()
         scroller.add(self.log_view)
         self._stick_to_bottom = True
-        log_adjustment = scroller.get_vadjustment()
-        log_adjustment.connect("value-changed", self._on_log_scrolled)
-        log_adjustment.connect("changed", self._on_log_range_changed)
+        self._log_adjustment = scroller.get_vadjustment()
+        self._log_adjustment.connect("value-changed", self._on_log_scrolled)
+        self._log_adjustment.connect("changed", self._on_log_range_changed)
         root.pack_start(scroller, True, True, 0)
 
         self.pending_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -228,11 +229,15 @@ class AIChatWindow(Gtk.Window):
             buf.insert(buf.get_end_iter(), text)
 
     def _scroll_to_end(self):
-        self.log_view.scroll_to_mark(self._end_mark, 0.0, False, 0, 0)
+        # Text layout is validated lazily, so the range can still grow; staying pinned makes the next range change follow it.
+        self._stick_to_bottom = True
+        adjustment = self._log_adjustment
+        adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
         return False
 
     def _on_log_scrolled(self, adjustment):
-        self._stick_to_bottom = adjustment.get_value() >= adjustment.get_upper() - adjustment.get_page_size() - 4
+        at_bottom = adjustment.get_value() >= adjustment.get_upper() - adjustment.get_page_size() - BOTTOM_SLACK_PX
+        self._stick_to_bottom = at_bottom
 
     def _on_log_range_changed(self, adjustment):
         # The confirm card shrinks the log area without scrolling it, which would hide the last line.
