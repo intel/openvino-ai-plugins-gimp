@@ -13,46 +13,47 @@ the Claude API "tools" definition are always built from one source of truth.
 import json
 import os
 import re
+import time
+from pathlib import Path
+
+try:
+    from tools import genai_models  # inside GIMP
+except ImportError:
+    import genai_models  # chat server and tests
 
 POWER_MODES = ["best performance", "balanced", "best power efficiency"]
 MAX_PROMPT_CHARS = 1000
 
-# Text-to-image SD models chat can drive. Ids, names and install_subdir mirror
-# g_supported_model_map in model_manager.py (kept in sync by a unit test), which
-# can't be imported here because it pulls in openvino/huggingface_hub.
-# "aliases" are checked in table order, so more specific patterns come first.
-SD_MODELS = {
-    "sdxl_turbo_square": {
-        "name": "Stable Diffusion XL Turbo [Square] [FP16]",
-        "subdir": ["stable-diffusion-ov", "stable-diffusion-xl", "square_turbo"],
-        "family": "sdxl",
-        "aliases": r"sdxl[\s_-]*turbo|\bxl[\s_-]*turbo",
-    },
+# How users name the text-to-image models in the GenAI catalog (genai_models.json) that chat can drive.
+# Name, path and defaults come from the catalog. "aliases" are checked in table order, so more specific
+# patterns come first, and "specific" marks wording that names the model exactly rather than its family.
+_GENAI_SD_ALIASES = {
+    "sdxl_turbo_square": {"family": "sdxl", "aliases": r"sdxl[\s_-]*turbo|\bxl[\s_-]*turbo"},
     "sdxl_base_1.0_square": {
-        "name": "Stable Diffusion XL Base 1.0 [Square] [FP16]",
-        "subdir": ["stable-diffusion-ov", "stable-diffusion-xl", "square_base"],
         "family": "sdxl",
         "aliases": r"\bsdxl\b|stable[\s-]*diffusion[\s_-]*xl\b",
         "specific": r"\bbase\b|1\.0",
     },
-    "sd_3.5_med_turbo_square": {
-        "name": "Stable Diffusion 3.5 Medium Turbo [Square]",
-        "subdir": ["stable-diffusion-ov", "stable-diffusion-3.5-medium", "square_turbo"],
-        "family": "sd3",
-        "aliases": r"\b(sd|stable[\s-]*diffusion)[\s_-]*3\.5\b",
+    "sd_3.5_med_turbo_square": {"family": "sd3", "aliases": r"\b(sd|stable[\s-]*diffusion)[\s_-]*3\.5\b"},
+    "sd_3.0_med_diffuser_square": {"family": "sd3", "aliases": r"\b(sd|stable[\s-]*diffusion)[\s_-]*3(\.0)?\b"},
+    "sd_1.5_square_lcm": {"family": "sd15", "aliases": r"\blcm\b|latent[\s-]*consistency"},
+    "flux_2_klein_4b": {
+        "family": "flux",
+        "aliases": r"\bflux[\s._-]*2(?:[\s._-]*klein)?(?:[\s._-]*4b)?\b|\bklein(?:[\s._-]*4b)?\b",
     },
-    "sd_3.0_med_diffuser_square": {
-        "name": "Stable Diffusion 3.0 Medium Diffusers [Square]",
-        "subdir": ["stable-diffusion-ov", "stable-diffusion-3.0-medium", "square_diffusers"],
-        "family": "sd3",
-        "aliases": r"\b(sd|stable[\s-]*diffusion)[\s_-]*3(\.0)?\b",
+    "flux_1_schnell_int4": {
+        "family": "flux",
+        "aliases": r"\bflux\b(?![\s-]+capacitor)(?:[\s._-]*1\b)?(?:[\s._-]*schnell\b)?|\bschnell\b",
+        "specific": r"\bschnell\b|\bflux[\s._-]*1\b",
     },
-    "sd_1.5_square_lcm": {
-        "name": "Stable Diffusion 1.5 LCM [Square] [FP16]",
-        "subdir": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_lcm"],
-        "family": "sd15",
-        "aliases": r"\blcm\b|latent[\s-]*consistency",
-    },
+    "qwen_image_2_1": {"family": "qwen", "aliases": r"\bqwen[\s_-]*image[\s_-]*2(?:[\s._]*1)?\b"},
+    "qwen_image": {"family": "qwen", "aliases": r"\bqwen[\s_-]*image\b"},
+    "z_image_turbo": {"family": "zimage", "aliases": r"\bz[\s_-]*image(?:[\s_-]*turbo)?\b"},
+}
+
+# SD 1.5 models outside the catalog. Ids, names and subdirs mirror g_supported_model_map in model_manager.py
+# (kept in sync by a unit test), which can't be imported here because it pulls in openvino/huggingface_hub.
+_LEGACY_SD_MODELS = {
     "sd_1.5_square_int8": {
         "name": "Stable Diffusion 1.5 [Square] [INT8]",
         "subdir": ["stable-diffusion-ov", "stable-diffusion-1.5", "square_int8"],
@@ -74,9 +75,106 @@ SD_MODELS = {
 }
 
 
+def _build_sd_models():
+    models = {}
+    for model_id, alias in _GENAI_SD_ALIASES.items():
+        entry = genai_models.CATALOG.get(model_id)
+        if entry is None:
+            continue
+        defaults = entry.get("defaults", {})
+        models[model_id] = {
+            **alias,
+            "name": entry["name"],
+            "subdir": ["stable-diffusion-ov", *entry.get("path", model_id).split("/")],
+            "steps": defaults.get("steps", 20),
+            "guidance": defaults.get("guidance", 7.5),
+            "max_guidance": defaults.get("max_guidance"),
+            "negative_prompt": defaults.get("negative_prompt", True),
+            "genai": True,
+        }
+    for model_id, spec in _LEGACY_SD_MODELS.items():
+        models[model_id] = {
+            **spec, "steps": 20, "guidance": 7.5, "max_guidance": None, "negative_prompt": True, "genai": False,
+        }
+    return models
+
+
+SD_MODELS = _build_sd_models()
+
+# Text-to-image exports the user added themselves, found under the weights folder like the dialog does.
+_LOCAL_SD_MODELS = {}
+_local_scan = {"weights": None, "time": 0.0}
+LOCAL_SCAN_SECONDS = 5
+_LOCAL_CUES = r"(?:use|using|with|try|via)"
+_NAME_SEPARATOR = r"[\s_./\\-]*"
+
+
+def _local_name_tokens(model_name, parents):
+    parts = re.findall(r"[a-z0-9]+", "/".join(model_name.lower().split("/")[-parents:]))
+    return [re.escape(part) for part in parts]
+
+
+def _local_pattern(tokens):
+    """Wording that names a user's model: a cue such as 'with' or 'use', or the word 'model', so a folder
+    called 'sketch' doesn't claim every prompt that mentions sketches."""
+    name = r"(?<![a-z0-9])" + _NAME_SEPARATOR.join(tokens) + r"(?![a-z0-9])"
+    return rf"\b{_LOCAL_CUES}\s+(?:(?:the|my)\s+)*{name}(?:\s+model)?|{name}\s+model\b"
+
+
+def refresh_local_sd_models(weight_path, force=False):
+    """Rescan for the user's own OpenVINO GenAI image exports (at most every few seconds unless forced)."""
+    global _LOCAL_SD_MODELS
+    now = time.monotonic()
+    if not force and weight_path == _local_scan["weights"] and now - _local_scan["time"] < LOCAL_SCAN_SECONDS:
+        return
+    _local_scan.update(weights=weight_path, time=now)
+    models = []
+    try:
+        for model in genai_models.discover(weight_path) if weight_path else ():
+            if not model.id.startswith("local-"):
+                continue
+            try:
+                _family, kind = genai_models.pipeline_kind(model.path, {})
+            except (OSError, ValueError):
+                continue
+            if kind == "text-to-image":
+                models.append(model)
+    except OSError:
+        models = []
+    folders = [model.name.split("/")[-1].lower() for model in models]
+    found = {}
+    for model, folder in zip(models, folders):
+        tokens = _local_name_tokens(model.name, 2 if folders.count(folder) > 1 else 1)
+        found[model.id] = {
+            "name": model.name,
+            "folder": model.name.split("/")[-1],
+            "path": str(model.path),
+            "pattern": _local_pattern(tokens) if tokens else None,
+            "family": None,
+            "steps": None,  # unset: the pipeline's own defaults apply
+            "guidance": None,
+            "max_guidance": None,
+            "negative_prompt": True,
+            "genai": True,
+        }
+    _LOCAL_SD_MODELS = found
+
+
+def sd_model_spec(model_id):
+    return SD_MODELS.get(model_id) or _LOCAL_SD_MODELS.get(model_id)
+
+
+def sd_model_name(model_id):
+    spec = sd_model_spec(model_id)
+    return spec["name"] if spec else model_id
+
+
 def infer_sd_model(text):
-    """SD model id the user explicitly named in `text`, or None."""
+    """SD model id the user explicitly named in `text`, or None. Their own models are checked first."""
     lowered = (text or "").lower()
+    for model_id, spec in _LOCAL_SD_MODELS.items():
+        if spec["pattern"] and re.search(spec["pattern"], lowered):
+            return model_id
     for model_id, spec in SD_MODELS.items():
         if re.search(spec["aliases"], lowered):
             return model_id
@@ -89,25 +187,51 @@ def names_model_exactly(model_id, text):
     return specific is None or bool(re.search(specific, (text or "").lower()))
 
 
+def _genai_export_present(weight_path, model_id):
+    try:
+        path = genai_models.catalog_model(weight_path, model_id).path
+    except (OSError, ValueError):
+        return False
+    return (path / "model_index.json").is_file() and genai_models.has_openvino_components(path)
+
+
 def installed_sd_models(weight_path):
-    """Same rule as ModelManager.is_model_installed: install dir with install_info.json."""
+    """GenAI catalog models need an OpenVINO export; the rest need install_info.json (as ModelManager checks).
+    The user's own exports are included."""
+    refresh_local_sd_models(weight_path)
     return [
         model_id
         for model_id, spec in SD_MODELS.items()
-        if os.path.isfile(os.path.join(weight_path, *spec["subdir"], "install_info.json"))
-    ]
+        if (
+            _genai_export_present(weight_path, model_id)
+            if model_id in genai_models.CATALOG
+            else os.path.isfile(os.path.join(weight_path, *spec["subdir"], "install_info.json"))
+        )
+    ] + list(_LOCAL_SD_MODELS)
+
+
+def sd_power_modes_supported(model_id, weight_path, devices, npu_arch):
+    """Whether the SD server would offer more than 'best performance' for this model on these devices."""
+    devices = [d for d in devices or [] if "GNA" not in d]
+    if model_id in genai_models.CATALOG:
+        try:
+            model = genai_models.catalog_model(weight_path, model_id)
+        except (OSError, ValueError):
+            return False
+        return len(model.profiles(devices, str(npu_arch))) > 1
+    return "NPU" in devices and ("sd_1.5_square" in model_id or "int8" in model_id)
 
 
 def resolve_sd_model(requested, installed):
     """Returns (model_id, note) or (None, error) for a requested model given installed ids."""
     if requested in installed:
         return requested, ""
-    wanted = SD_MODELS.get(requested, {}).get("name", requested)
-    family = SD_MODELS.get(requested, {}).get("family")
+    wanted = sd_model_name(requested)
+    family = (sd_model_spec(requested) or {}).get("family")
     for model_id in installed:
-        if family and SD_MODELS[model_id]["family"] == family:
-            return model_id, f" ({wanted} isn't installed, so {SD_MODELS[model_id]['name']} was used.)"
-    have = ", ".join(SD_MODELS[m]["name"] for m in installed) or "none"
+        if family and sd_model_spec(model_id).get("family") == family:
+            return model_id, f" ({wanted} isn't installed, so {sd_model_name(model_id)} was used.)"
+    have = ", ".join(sd_model_name(m) for m in installed) or "none"
     return None, (
         f"{wanted} isn't installed. Installed models: {have}. "
         "Install more from the Stable Diffusion plugin's Model button."
@@ -177,21 +301,80 @@ _SD_SETTINGS_PARAMS = {
     },
 }
 
-SD_TURBO_MODELS = ("sdxl_turbo_square", "sd_3.5_med_turbo_square")
+# Models with a fixed output size ignore these; checked per model by sd_size_rules.
+_SD_SIZE_PARAMS = {
+    "width": {
+        "type": "integer",
+        "required": False,
+        "minimum": 64,
+        "maximum": 4096,
+        "description": "Output width in pixels. Only set if the user states a size such as 1024x768.",
+    },
+    "height": {
+        "type": "integer",
+        "required": False,
+        "minimum": 64,
+        "maximum": 4096,
+        "description": "Output height in pixels. Only set if the user states a size such as 1024x768.",
+    },
+}
 
+
+def sd_size_rules(weight_path, model_id):
+    """(min, max, step) for models whose output size can be set (see genai_models), else None."""
+    spec = sd_model_spec(model_id)
+    if spec is None or not spec.get("genai"):
+        return None
+    entry = genai_models.CATALOG.get(model_id, {})
+    try:
+        if model_id in genai_models.CATALOG:
+            path = genai_models.catalog_model(weight_path, model_id).path
+        else:
+            path = Path(spec["path"])
+        family, kind = genai_models.pipeline_kind(path, entry)
+        if kind != "text-to-image" or not family.startswith(genai_models.SIZE_CONFIGURABLE_FAMILIES):
+            return None
+        step = genai_models.size_multiple(path, family)
+    except (OSError, ValueError, KeyError):
+        return None
+    defaults = entry.get("defaults", {})
+    return (
+        defaults.get("min_size", genai_models.MIN_SIZE),
+        defaults.get("max_size", genai_models.MAX_SIZE),
+        defaults.get("size_step", step),
+    )
+
+
+def fit_sd_size(width, height, rules):
+    """Nearest size the model accepts: each side rounded to a multiple of the step, within the limits."""
+    low, high, step = rules
+    return tuple(min(max((side + step // 2) // step * step, low), high) for side in (width, height))
 
 def sd_default_settings(model):
-    """(steps, guidance) the Stable Diffusion plugin defaults to for `model`."""
-    return {
-        "sd_1.5_square_lcm": (4, 7.5),
-        "sdxl_turbo_square": (2, 0.1),
-        "sd_3.5_med_turbo_square": (6, 0.8),
-    }.get(model, (20, 7.5))
+    """(steps, guidance) the Stable Diffusion plugin defaults to for `model`; (None, None) when the model's
+    own pipeline defaults apply (the user's own models)."""
+    spec = sd_model_spec(model)
+    return (spec["steps"], spec["guidance"]) if spec else (20, 7.5)
 
 
-def sd_ignores_negative_prompt(model):
-    """Mirrors stable_diffusion_ov_server.py, which passes no negative prompt to these models."""
-    return model == "sd_1.5_square_lcm" or "sdxl" in model or model == "sd_3.5_med_turbo_square"
+def sd_max_guidance(model):
+    """Highest guidance `model` accepts, or None when it has no special limit."""
+    return (sd_model_spec(model) or {}).get("max_guidance")
+
+
+def sd_ignores_negative_prompt(model, guidance=None):
+    """Mirrors GenAIEngine, which drops the negative prompt for models without one or at guidance <= 1."""
+    spec = sd_model_spec(model)
+    if spec is None:
+        return False
+    if not spec["negative_prompt"]:
+        return True
+    return bool(spec.get("genai")) and guidance is not None and guidance <= 1
+
+
+def sd_supports_img2img(model):
+    """GenAI pipelines are text-to-image only here; the legacy SD 1.5 models take an initial image."""
+    return model not in genai_models.CATALOG and not model.startswith("local-")
 
 # Each action maps to one of the existing plugins/pipelines in this repo.
 # "params" describes the JSON object the LLM should emit for that action.
@@ -228,6 +411,7 @@ ACTIONS = {
             },
             "model": _MODEL_PARAM,
             **_SD_SETTINGS_PARAMS,
+            **_SD_SIZE_PARAMS,
         },
     },
     "img2img": {
@@ -499,7 +683,7 @@ def installed_models_context(weight_path):
     """Installed-model facts for the chat model's system prompt; empty when the weights folder is unknown."""
     if not weight_path:
         return ""
-    sd = ", ".join(SD_MODELS[m]["name"] for m in installed_sd_models(weight_path)) or "none"
+    sd = ", ".join(sd_model_name(m) for m in installed_sd_models(weight_path)) or "none"
     installed_sr = installed_sr_models(weight_path)
     sr = ", ".join(installed_sr) or "none"
     return (
@@ -546,7 +730,7 @@ def format_installed_models(installed, loaded=None, power_mode_ids=()):
             tags.append("loaded")
         if model_id in power_mode_ids:
             tags.append("power modes")
-        lines.append(f"- {SD_MODELS[model_id]['name']}" + (f" ({', '.join(tags)})" if tags else ""))
+        lines.append(f"- {sd_model_name(model_id)}" + (f" ({', '.join(tags)})" if tags else ""))
     if loaded not in installed:
         lines.append("None is loaded right now; one loads on your next image request.")
     lines.append("Name one in a request to use it, e.g. 'generate a castle with sdxl turbo'.")
@@ -602,6 +786,24 @@ def infer_seed(text):
     return None
 
 
+_SIZE = r"\b(\d{3,4})\s*(?:x|×|by)\s*(\d{3,4})\b(?:\s*(?:pixels|px))?"
+_SIZE_PHRASE = r"(?:\b(?:(?:image\s+)?size|resolution)\s*(?:(?:=|:|of|to|at|as)\s*)?)?" + _SIZE
+
+
+def infer_size(text):
+    """(width, height) stated as '1024x768', '1024 x 768' or '1024 by 768', else None."""
+    match = re.search(_SIZE, (text or "").lower())
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def infer_width(text):
+    return (infer_size(text) or (None, None))[0]
+
+
+def infer_height(text):
+    return (infer_size(text) or (None, None))[1]
+
+
 def infer_num_images(text):
     """Image count stated as '3 images' or 'four variations', else None. One image is the default."""
     match = re.search(
@@ -619,6 +821,7 @@ _NUMBER_WORD_ALTS = "|".join(_NUMBER_WORDS)
 _SETTING_PHRASES = (
     *(spec["aliases"] + r"(?:\s+model)?" for spec in SD_MODELS.values()),
     *_SEED_PATTERNS,
+    _SIZE_PHRASE,
     r"\b\d+\s*(?:inference\s+)?steps?\b",
     r"\bsteps?\s*(?:(?:=|:|of|to|as|at|be|being|set\s+to)\s*)?\d+\b",
     r"\b(?:guidance(?:\s+scale)?|cfg(?:\s+scale)?)\s*(?:(?:=|:|of|to|at|as|be|being|set\s+to)\s*)?\d+(?:\.\d+)?",
@@ -648,7 +851,7 @@ def user_prompt(text):
     """The user's own prompt for a new image: their words minus the command and any settings
     phrases. None when the message isn't a fresh 'generate ...' request (e.g. 'make it red')."""
     stripped = text or ""
-    for pattern in _SETTING_PHRASES:
+    for pattern in (*(spec["pattern"] for spec in _LOCAL_SD_MODELS.values() if spec["pattern"]), *_SETTING_PHRASES):
         stripped = re.sub(pattern, " ", stripped, flags=re.I)
     changed = stripped != (text or "")
     stripped = re.sub(r"\s{2,}", " ", stripped)
@@ -730,7 +933,7 @@ def validate_action(action_name, params):
                 return False, f"'{pname}' must be a number."
             value = float(value)
 
-        if "enum" in pspec and value not in pspec["enum"]:
+        if "enum" in pspec and value not in pspec["enum"] and not (pname == "model" and value in _LOCAL_SD_MODELS):
             return False, f"'{pname}' must be one of {pspec['enum']}."
         if "minimum" in pspec and value < pspec["minimum"]:
             return False, f"'{pname}' must be >= {pspec['minimum']}."
@@ -763,10 +966,12 @@ def describe_action(action_name, params):
         settings.append(f"guidance {params['guidance']:g}")
     if params.get("seed") is not None:
         settings.append(f"seed {params['seed']}")
+    if params.get("width") and params.get("height"):
+        settings.append(f"{params['width']}x{params['height']}")
     if settings:
         text += ", " + ", ".join(settings)
     if params.get("model"):
-        text += f" with {SD_MODELS.get(params['model'], {}).get('name', params['model'])}"
+        text += f" with {sd_model_name(params['model'])}"
     if params.get("power_mode"):
         text += f" [{params['power_mode']}]"
     return text

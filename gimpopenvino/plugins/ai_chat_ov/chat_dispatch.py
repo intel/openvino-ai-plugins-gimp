@@ -29,15 +29,20 @@ from gi.repository import Gimp, Gio
 
 from plugin_utils import save_image
 from tools.chat_actions_schema import (
-    SD_MODELS,
-    SD_TURBO_MODELS,
+    fit_sd_size,
     format_installed_models,
     installed_sd_models,
     installed_seg_models,
     installed_sr_models,
+    refresh_local_sd_models,
     resolve_sd_model,
     sd_default_settings,
     sd_ignores_negative_prompt,
+    sd_max_guidance,
+    sd_model_name,
+    sd_power_modes_supported,
+    sd_size_rules,
+    sd_supports_img2img,
 )
 from tools.tools_utils import SDOptionCache, config_path_dir
 
@@ -49,7 +54,7 @@ SD_STEP_TIMEOUT_S = 600
 TOOLS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "openvino_utils", "tools")
 SD_KEYS_CHAT_OVERWRITES = (
     "prompt", "negative_prompt", "num_images", "seed", "initial_image", "strength", "inference_status",
-    "num_infer_steps", "num_infer_steps_turbo", "guidance_scale", "guidance_scale_turbo",
+    "num_infer_steps", "guidance_scale",
 )
 SD_RESULT_PREFIX = "chat_sd_result_"
 SD_MAX_SEED = 4294967294
@@ -58,7 +63,7 @@ SD_SERVER_LOG = "chat_sd_server.log"
 _LOG_NOISE = ("is part of", "FutureWarning", "warnings.warn", "is deprecated", "Multiple distributions")
 
 # The SD server this process launched, and the power mode it was launched with.
-_chat_sd_server = {"proc": None, "model": None, "power_mode": None}
+_chat_sd_server = {"proc": None, "model": None, "power_mode": None, "size": None}
 _power_note_shown = set()
 
 
@@ -156,10 +161,7 @@ def _sd_model_usable(model, img2img):
     # FastSD reads a different option file; inpainting/controlnet need masks/control images.
     if not model or model in _fastsd_models() or "inpainting" in model or "controlnet" in model:
         return False
-    if img2img:
-        # Mirrors the models stable_diffusion_ov.py offers an initial image for.
-        return not any(k in model for k in ("sd_3.0", "sd_3.5_med", "sd_1.5_square_lcm", "sdxl"))
-    return True
+    return sd_supports_img2img(model) if img2img else True
 
 
 def _log_tail(path, lines=6):
@@ -178,23 +180,12 @@ def _sd_failure_message(ctx):
 
 
 def _power_modes_supported(model, config_path_output):
-    # The SD server only reads power modes from the model's installed config.json, so that file decides.
-    subdir = SD_MODELS.get(model, {}).get("subdir")
-    if subdir:
-        try:
-            with open(os.path.join(config_path_output["weight_path"], *subdir, "config.json")) as f:
-                return str(json.load(f).get("power modes supported", "")).strip().lower() == "yes"
-        except (OSError, ValueError, AttributeError):
-            pass
-    # No readable config: mirror power_modes_supported() in stable_diffusion_ov.py (needs an NPU).
-    if "NPU" not in (config_path_output.get("supported_devices") or []):
-        return False
-    if "sd_1.5_square" in model or "int8" in model:
-        return True
-    npu_arch = str(config_path_output.get("npu_architecture_version", ""))
-    return model in (
-        "sdxl_turbo_square", "sd_3.5_med_turbo_square", "sdxl_base_1.0_square", "sd_3.0_med_diffuser_square"
-    ) and npu_arch != "3720"
+    return sd_power_modes_supported(
+        model,
+        config_path_output["weight_path"],
+        config_path_output.get("supported_devices"),
+        config_path_output.get("npu_architecture_version", ""),
+    )
 
 
 def installed_models_reply(config_path_output):
@@ -204,7 +195,7 @@ def installed_models_reply(config_path_output):
     return format_installed_models(installed, loaded, power_ids)
 
 
-def _launch_sd_server(ctx, model, power_mode, progress):
+def _launch_sd_server(ctx, model, power_mode, progress, size=None):
     _sd_query(b"kill")
     devices = [d for d in ctx.config_path_output.get("supported_devices", []) if "GNA" not in d]
     args = [
@@ -213,9 +204,11 @@ def _launch_sd_server(ctx, model, power_mode, progress):
         model,
         str(devices),
         power_mode,
+        *(str(side) for side in size or ()),
     ]
     log_path = ctx.path(SD_SERVER_LOG)
-    progress(f"Loading Stable Diffusion '{model}' ({power_mode}) - this can take a few minutes...")
+    shape = f" {size[0]}x{size[1]}" if size else ""
+    progress(f"Loading Stable Diffusion '{model}' ({power_mode}{shape}) - this can take a few minutes...")
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -245,11 +238,11 @@ def _launch_sd_server(ctx, model, power_mode, progress):
                 if elapsed > SD_LOAD_TIMEOUT_S:
                     proc.kill()
                     raise ActionError(f"Timed out after {elapsed}s loading '{model}'.\nFull log: {log_path}")
-                progress(f"Loading Stable Diffusion '{model}' ({power_mode})... {elapsed}s")
+                progress(f"Loading Stable Diffusion '{model}' ({power_mode}{shape})... {elapsed}s")
         with conn:
             conn.recv(16)
 
-    _chat_sd_server.update(proc=proc, model=model, power_mode=power_mode)
+    _chat_sd_server.update(proc=proc, model=model, power_mode=power_mode, size=size)
 
 
 class _SDJob:
@@ -269,6 +262,7 @@ class _SDJob:
 
         self.loaded_model = (_sd_query(b"model_name", timeout=0.5) or "").lower() or None
         self.note = ""
+        refresh_local_sd_models(ctx.config_path_output["weight_path"])
         requested = self.params.get("model")
         if requested:
             installed = installed_sd_models(ctx.config_path_output["weight_path"])
@@ -276,7 +270,7 @@ class _SDJob:
             if self.model is None:
                 raise ActionError(self.note)
             if not _sd_model_usable(self.model, self.img2img):
-                raise ActionError(f"{SD_MODELS[self.model]['name']} can't be used for img2img from chat.")
+                raise ActionError(f"{sd_model_name(self.model)} can't be used for img2img from chat.")
         else:
             cached_model = str(self.sd_data.get("model_name") or "").lower()
             for candidate in (self.loaded_model, cached_model):
@@ -299,25 +293,39 @@ class _SDJob:
                     f" ('{self.model}' has no power modes on this device, so '{self.power_mode}' was not applied.)"
                 )
             self.power_mode = None
+        self.size = None
+        width, height = self.params.get("width"), self.params.get("height")
+        if width is not None or height is not None:
+            rules = sd_size_rules(ctx.config_path_output["weight_path"], self.model)
+            name = sd_model_name(self.model)
+            if rules is None:
+                self.note += f" ({name} can't change its output size, so its default size was used.)"
+            elif width is None or height is None:
+                self.note += " (Give both width and height, for example 1024x768; the default size was used.)"
+            else:
+                self.size = fit_sd_size(width, height, rules)
+                if self.size != (width, height):
+                    low, high, step = rules
+                    self.note += (
+                        f" (Size changed to {self.size[0]}x{self.size[1]}: {name} needs multiples of {step} "
+                        f"from {low} to {high}.)"
+                    )
         if self.img2img:
             save_image(ctx.image, ctx.layers, self.init_path)
 
-        turbo = self.model in SD_TURBO_MODELS
         default_steps, default_guidance = sd_default_settings(self.model)
         self.steps = self.params.get("steps") or default_steps
         self.guidance = self.params.get("guidance")
+        max_guidance = sd_max_guidance(self.model)
         if self.guidance is None:
             self.guidance = default_guidance
-        elif turbo and self.guidance > 1.0:
-            self.guidance = 1.0
-            self.note += " (Guidance was capped at 1.0, the maximum for turbo models.)"
-        if self.params.get("negative_prompt") and sd_ignores_negative_prompt(self.model):
-            self.note += f" ({SD_MODELS[self.model]['name']} ignores negative prompts.)"
-        steps_key, guidance_key = (
-            ("num_infer_steps_turbo", "guidance_scale_turbo") if turbo else ("num_infer_steps", "guidance_scale")
-        )
-        self.sd_data.set(steps_key, self.steps)
-        self.sd_data.set(guidance_key, self.guidance)
+        elif max_guidance is not None and self.guidance > max_guidance:
+            self.guidance = max_guidance
+            self.note += f" (Guidance was capped at {max_guidance}, the maximum for this model.)"
+        if self.params.get("negative_prompt") and sd_ignores_negative_prompt(self.model, self.guidance):
+            self.note += f" ({sd_model_name(self.model)} ignores negative prompts.)"
+        self.sd_data.set("num_infer_steps", self.steps)
+        self.sd_data.set("guidance_scale", self.guidance)
 
         # Seeds are chosen here so each image's seed is known and can be reported; only the first may be stated.
         self.count = self.params.get("num_images", 1)
@@ -339,15 +347,16 @@ class _SDJob:
     def _needs_launch(self):
         if self.loaded_model != self.model:
             return True
-        if self.power_mode is None:
+        if self.power_mode is None and self.size is None:
             return False
-        # We only know the power mode of a server this process launched and that is still alive.
+        # We only know the power mode and size of a server this process launched and that is still alive.
         proc = _chat_sd_server["proc"]
         return not (
             proc is not None
             and proc.poll() is None
             and _chat_sd_server["model"] == self.model
-            and _chat_sd_server["power_mode"] == self.power_mode
+            and (self.power_mode is None or _chat_sd_server["power_mode"] == self.power_mode)
+            and (self.size is None or _chat_sd_server["size"] == self.size)
         )
 
     def _generate_one(self, progress, label):
@@ -366,11 +375,12 @@ class _SDJob:
                 if tail.endswith("done"):
                     break
                 if text.isdigit() and len(text) <= 3:
-                    progress(f"Generating{label}... step {int(text) + 1} of {self.steps}")
+                    total = f" of {self.steps}" if self.steps is not None else ""
+                    progress(f"Generating{label}... step {int(text) + 1}{total}")
 
     def work(self, progress):
         if self._needs_launch():
-            _launch_sd_server(self.ctx, self.model, self.power_mode or "best performance", progress)
+            _launch_sd_server(self.ctx, self.model, self.power_mode or "best performance", progress, self.size)
 
         for i, seed in enumerate(self.seeds):
             label = f" image {i + 1} of {self.count}" if self.count > 1 else ""
@@ -405,9 +415,12 @@ class _SDJob:
         if _chat_sd_server["model"] == self.model and _power_modes_supported(self.model, self.ctx.config_path_output):
             mode = f" ({_chat_sd_server['power_mode']})"
         seeds = ", ".join(str(seed) for _path, seed in self.results)
+        size = f" {self.size[0]}x{self.size[1]}," if self.size else ""
+        steps = f" {self.steps} steps," if self.steps is not None else ""
+        guidance = f" guidance {self.guidance:g}," if self.guidance is not None else ""
         head = f"{len(self.results)} images generated" if len(self.results) > 1 else "Image generated"
         message = (
-            f"{head} with {self.model}{mode} - {self.steps} steps, guidance {self.guidance:g}, "
+            f"{head} with {self.model}{mode} -{size}{steps}{guidance} "
             f"seed{'s' if len(self.results) > 1 else ''} {seeds}."
         )
         if self.partial_error:

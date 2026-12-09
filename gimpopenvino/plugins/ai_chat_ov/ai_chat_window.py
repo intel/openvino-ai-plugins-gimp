@@ -36,6 +36,7 @@ from tools.chat_actions_schema import (
     is_models_question,
     is_super_resolution_models_question,
     names_model_exactly,
+    refresh_local_sd_models,
     resolve_sd_model,
     validate_action,
 )
@@ -552,6 +553,7 @@ class AIChatWindow(Gtk.Window):
             if result.get("text"):
                 self._log("assistant", result["text"])
             action = result.get("action")
+            refresh_local_sd_models(self.config_path_output["weight_path"])
             ok, cleaned = validate_action(action, result.get("params") or {})
             if not ok:
                 hint = " Tell me what to draw, e.g. 'generate a green car'." if "'prompt'" in cleaned else ""
