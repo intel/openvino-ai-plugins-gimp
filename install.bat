@@ -93,7 +93,9 @@ REM copy to gimp plugin dir
 REM robocopy exit codes 0-7 mean success, 8 and above mean at least one copy failed.
 echo Installing plugin in "%PLUGIN_DIR%"
 set COPY_FAILED=0
-for /d %%d in (openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov ) do (
+REM The old Semantic Segmentation plugin was replaced by Image Segmentation (sam_ov); remove a stale copy.
+if exist "%PLUGIN_DIR%\semseg_ov" rmdir /s /q "%PLUGIN_DIR%\semseg_ov"
+for /d %%d in (openvino_utils sam_ov stable_diffusion_ov superresolution_ov fastsd_ov ) do (
     robocopy "gimpenv3\Lib\site-packages\gimpopenvino\plugins\%%d" "%PLUGIN_DIR%\%%d" /mir /NFL /NDL /NJH /NJS /nc /ns /np
     if errorlevel 8 (
         echo ERROR: Could not copy the %%d plugin to "%PLUGIN_DIR%"

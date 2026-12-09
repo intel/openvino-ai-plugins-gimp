@@ -5,8 +5,21 @@ import shutil
 from pathlib import Path
 
 from gimpopenvino.plugins.openvino_utils.tools.model_manager import ModelManager
+from gimpopenvino.plugins.openvino_utils.tools.openvino_common.sam_run_ov import (
+    SAM_MODELS, convert_model as convert_sam_model, is_model_converted as is_sam_model_converted,
+)
 
 from gimpopenvino.install_utils import base_model_dir
+
+def sam_model_details(weight_path):
+    """Image segmentation (SAM) models, in the same form as ModelManager's installable model details."""
+    return [{
+        "id": name,
+        "name": f"Image Segmentation: {model['name']}",
+        "install_status": "installed" if is_sam_model_converted(weight_path, name) else "not_installed",
+        "sam": True,
+    } for name, model in SAM_MODELS.items()]
+
 
 def main():
     try:
@@ -30,13 +43,14 @@ def main():
 
         while True:
             installed_models, installable_model_details = model_manager.get_all_model_details()
+            installable_model_details = installable_model_details + sam_model_details(weight_path)
 
             user_choice_to_model_id = {}
             for i in range(0, len(installable_model_details)):
                 install_details = installable_model_details[i]
                 user_choice_to_model_id[str(i + 1)] = install_details
 
-            print("=========Choose Image Generation models to download=========")
+            print("=========Choose models to download=========")
             for user_choice_val, install_details in user_choice_to_model_id.items():
                 install_detail_full_name = install_details["name"]
                 install_status = install_details["install_status"]
@@ -46,10 +60,10 @@ def main():
                     install_status = ""
                 print(f"{user_choice_val}  - {install_detail_full_name} {install_status}")
 
-            print("0  - Exit Image Generation model setup")
+            print("0  - Exit model setup")
             choice = input("Enter the number for the model you want to download.\nSpecify multiple options using spaces: ")
 
-            choices = choice.split(" ")
+            choices = choice.split()
 
             for ch in choices:
                 if ch == "0":
@@ -59,7 +73,13 @@ def main():
                 if ch in user_choice_to_model_id:
                     install_details = user_choice_to_model_id[ch]
                     model_id = install_details["id"]
-                    if not model_manager.install_model(model_id):
+                    if install_details.get("sam"):
+                        try:
+                            convert_sam_model(weight_path, model_id)
+                        except Exception:
+                            print(f"Failed to install {install_details['name']}:")
+                            traceback.print_exc()
+                    elif not model_manager.install_model(model_id):
                         summary, details = model_manager.get_error_details(model_id)
                         print(f"Failed to install {install_details['name']}: {summary}")
                         if details != "None":
