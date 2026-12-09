@@ -32,7 +32,7 @@ After installing GIMP and the GIMP AI plugins with OpenVINO™, you can now star
     > - Weights are saved at `C:\Users\<user_name>\openvino-ai-plugins-gimp\weights` on Windows and `~/openvino-ai-plugins-gimp/weights` on Linux, or in the `weights` folder under `GIMP_OPENVINO_MODELS_PATH` if you set that environment variable.
     > - After an NPU driver update, the "Installed" button of models that are compiled for the NPU changes to "Update". Click it to recompile the model for the new driver.
 
-You can also run `python model_setup.py` from the repository root in the plug-in's Python environment. It uses the same catalog as the **Model** window, and also lists the models for the [Image Segmentation plugin](../README.md#openvino-image-segmentation-plugin) (entries named "Image Segmentation: ..."), which the **Model** window does not show. Enter the number next to the model name in *your* menu; enter `0` to exit.
+You can also run `python model_setup.py` from the repository root in the plug-in's Python environment. It uses the same catalog as the **Model** window, and also lists the models for the [Image Segmentation plugin](../README.md#openvino-image-segmentation-plugin) (entries named "Image Segmentation: ..."), which the **Model** window does not show (in GIMP, install those with the **Model** button in the Image Segmentation dialog). Enter the number next to the model name in *your* menu; enter `0` to exit.
 
 ### FLUX text-to-image models
 

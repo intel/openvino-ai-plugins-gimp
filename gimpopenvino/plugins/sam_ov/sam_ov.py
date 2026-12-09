@@ -24,6 +24,7 @@ import time
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "openvino_utils")])
 from plugin_utils import *
 from tools.tools_utils import config_path_dir
+from sam_model_window import SamModelDialog, installed_sam_models
 
 _ = gettext.gettext
 image_paths = {
@@ -53,27 +54,9 @@ class StringEnum:
         return tree_model
 
 
-model_name_enum = StringEnum(
-    "slimsam-77", _("SlimSAM-77 (fast)"),
-    "sam-vit-base", _("SAM ViT-Base"),
-    "sam-vit-large", _("SAM ViT-Large"),
-    "sam-vit-huge", _("SAM ViT-Huge"),
-    "sam2.1-hiera-tiny", _("SAM 2.1 Hiera-Tiny"),
-    "sam2.1-hiera-small", _("SAM 2.1 Hiera-Small"),
-    "sam2.1-hiera-base-plus", _("SAM 2.1 Hiera-Base+"),
-    "sam2.1-hiera-large", _("SAM 2.1 Hiera-Large"),
-)
-
-
-
 def installed_model_enum(weight_path):
-    """The models of model_name_enum that have been downloaded and converted."""
-    def installed(name):
-        model_dir = os.path.join(weight_path, "sam-ov", name)
-        return all(os.path.isfile(os.path.join(model_dir, f))
-                   for f in ("encoder.xml", "encoder.bin", "decoder.xml", "decoder.bin"))
-    pairs = [(key, value) for key, value in zip(model_name_enum.keys, model_name_enum.values) if installed(key)]
-    return StringEnum(*[item for pair in pairs for item in pair])
+    """The image segmentation models that have been downloaded and converted."""
+    return StringEnum(*[item for name, title in installed_sam_models(weight_path) for item in (name, _(title))])
 
 
 mode_enum = StringEnum(
@@ -234,15 +217,12 @@ def run(procedure, run_mode, image, drawables, config, data):
 
     GimpUi.init("sam_ov.py")
 
-    installed_models = installed_model_enum(config_path_output["weight_path"])
-    if not installed_models.keys:
-        show_dialog(_("No image segmentation models are installed.\n"
-                      "Install them with the model setup: run the plugin installer with -i\n"
-                      "(install.sh -i or install.bat -i) and pick the \"Image Segmentation\" models."),
-                    "Image Segmentation", "error", image_paths)
-        return procedure.new_return_values(Gimp.PDBStatusType.CANCEL, GLib.Error())
-    if config.get_property("model_name") not in installed_models.keys:
-        config.set_property("model_name", installed_models.keys[0])
+    weight_path = config_path_output["weight_path"]
+    if not installed_sam_models(weight_path):
+        # Nothing to segment with yet: offer the model installer first.
+        SamModelDialog(None, config_path_output).run_until_closed()
+        if not installed_sam_models(weight_path):
+            return procedure.new_return_values(Gimp.PDBStatusType.CANCEL, GLib.Error())
 
     use_header_bar = Gtk.Settings.get_default().get_property("gtk-dialogs-use-header")
     dialog = GimpUi.Dialog(
@@ -266,19 +246,45 @@ def run(procedure, run_mode, image, drawables, config, data):
     device_enum = StringEnum(*[v for d in config_path_output["supported_devices"] for v in (d, d)])
     output_combo = GimpUi.prop_string_combo_box_new(config, "output", output_enum.get_tree_model(), 0, 1)
     points_spin = GimpUi.prop_spin_button_new(config, "points_per_side", 1, 8, 0)
+    model_combo = Gtk.ComboBox()  # replaced by update_model_combo()
     rows = [
-        (_("_Model Name"), GimpUi.prop_string_combo_box_new(config, "model_name", installed_models.get_tree_model(), 0, 1)),
+        (None, model_combo),
         (_("_Device Name"), GimpUi.prop_string_combo_box_new(config, "device_name", device_enum.get_tree_model(), 0, 1)),
         (_("M_ode"), GimpUi.prop_string_combo_box_new(config, "mode", mode_enum.get_tree_model(), 0, 1)),
         (_("O_utput"), output_combo),
         (_("_Points per side"), points_spin),
     ]
+    # The first row's label is a button that opens the model installer.
+    model_button = Gtk.Button.new_with_mnemonic(_("_Model"))
+    model_button.set_tooltip_text(_("Install or remove image segmentation models"))
+    grid.attach(model_button, 0, 0, 1, 1)
     for row, (text, widget) in enumerate(rows):
-        label = Gtk.Label.new_with_mnemonic(text)
-        label.set_xalign(0.0)
-        label.set_mnemonic_widget(widget)
-        grid.attach(label, 0, row, 1, 1)
+        if text is not None:
+            label = Gtk.Label.new_with_mnemonic(text)
+            label.set_xalign(0.0)
+            label.set_mnemonic_widget(widget)
+            grid.attach(label, 0, row, 1, 1)
         grid.attach(widget, 1, row, 1, 1)
+
+    def update_model_combo():
+        """List only the installed models; called again after the model installer closes."""
+        nonlocal model_combo
+        installed = installed_model_enum(weight_path)
+        if installed.keys and config.get_property("model_name") not in installed.keys:
+            config.set_property("model_name", installed.keys[0])
+        grid.remove(model_combo)
+        model_combo = GimpUi.prop_string_combo_box_new(config, "model_name", installed.get_tree_model(), 0, 1)
+        grid.attach(model_combo, 1, 0, 1, 1)
+        model_combo.show()
+        run_button.set_sensitive(bool(installed.keys))
+
+    update_model_combo()
+
+    def on_model_clicked(_button):
+        if SamModelDialog(dialog, config_path_output).run_until_closed():
+            update_model_combo()
+
+    model_button.connect("clicked", on_model_clicked)
 
     def update_mode_widgets(*_args):
         everything = config.get_property("mode") == "everything"

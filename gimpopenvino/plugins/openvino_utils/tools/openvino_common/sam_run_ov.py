@@ -22,22 +22,16 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import warnings
 
 import cv2
 import numpy as np
 import openvino as ov
 
-SAM_MODELS = {
-    "slimsam-77": {"name": "SlimSAM-77 (fast)", "repo": "nielsr/slimsam-77-uniform", "arch": "sam"},
-    "sam-vit-base": {"name": "SAM ViT-Base", "repo": "facebook/sam-vit-base", "arch": "sam"},
-    "sam-vit-large": {"name": "SAM ViT-Large", "repo": "facebook/sam-vit-large", "arch": "sam"},
-    "sam-vit-huge": {"name": "SAM ViT-Huge", "repo": "facebook/sam-vit-huge", "arch": "sam"},
-    "sam2.1-hiera-tiny": {"name": "SAM 2.1 Hiera-Tiny", "repo": "facebook/sam2.1-hiera-tiny", "arch": "sam2"},
-    "sam2.1-hiera-small": {"name": "SAM 2.1 Hiera-Small", "repo": "facebook/sam2.1-hiera-small", "arch": "sam2"},
-    "sam2.1-hiera-base-plus": {"name": "SAM 2.1 Hiera-Base+", "repo": "facebook/sam2.1-hiera-base-plus", "arch": "sam2"},
-    "sam2.1-hiera-large": {"name": "SAM 2.1 Hiera-Large", "repo": "facebook/sam2.1-hiera-large", "arch": "sam2"},
-}
+# The model catalog is shared with the GIMP-side plugin, which cannot import this module.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sam_models.json"), "r") as _f:
+    SAM_MODELS = json.load(_f)
 DEFAULT_SAM_MODEL = "slimsam-77"
 
 INPUT_SIZE = 1024
@@ -67,7 +61,22 @@ def parse_model_list(models):
     return names
 
 
-def convert_model(weight_path, model_name, status=print):
+def _print_status(message, progress=None):
+    print(message, flush=True)
+
+
+def _folder_size(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def convert_model(weight_path, model_name, status=_print_status):
     """Download a SAM / SAM 2 checkpoint from Hugging Face and convert it to OpenVINO IR."""
     import torch
     from huggingface_hub import snapshot_download
@@ -82,12 +91,30 @@ def convert_model(weight_path, model_name, status=print):
     os.makedirs(tmp_dir)
 
     try:
-        status(f"Downloading {repo}...")
-        src = snapshot_download(
-            repo,
-            allow_patterns=["config.json", "preprocessor_config.json", "model.safetensors"],
-            cache_dir=os.path.join(tmp_dir, "hf_cache"),
-        )
+        cache_dir = os.path.join(tmp_dir, "hf_cache")
+        total = SAM_MODELS[model_name].get("download_mb", 0) * 2**20
+        done = threading.Event()
+
+        def report_download():
+            # snapshot_download has no usable progress callback, so watch the cache grow.
+            while not done.wait(0.5):
+                size = _folder_size(cache_dir)
+                status(f"Downloading... ({size / 2**20:.0f} / {total / 2**20:.0f} MB)",
+                       min(size / total, 0.99) if total else None)
+
+        status(f"Downloading {repo}...", 0.0 if total else None)
+        reporter = threading.Thread(target=report_download, daemon=True)
+        reporter.start()
+        try:
+            src = snapshot_download(
+                repo,
+                allow_patterns=["config.json", "preprocessor_config.json", "model.safetensors"],
+                cache_dir=cache_dir,
+            )
+        finally:
+            done.set()
+            reporter.join()
+        status("Loading the downloaded model...")
         if sam2:
             from transformers import Sam2Model as ModelClass
         else:
@@ -223,7 +250,7 @@ def convert_model(weight_path, model_name, status=print):
 
 
 class SamOV:
-    def __init__(self, weight_path, model_name=DEFAULT_SAM_MODEL, device="CPU", status=print):
+    def __init__(self, weight_path, model_name=DEFAULT_SAM_MODEL, device="CPU", status=_print_status):
         if not is_model_converted(weight_path, model_name):
             convert_model(weight_path, model_name, status=status)
         status("Loading image segmentation model...")

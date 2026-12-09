@@ -119,7 +119,7 @@ Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.
     - `-i` (or `--install_models`): also start the interactive model downloader so you can pick models for **Image Generation** and **Image Segmentation**.
     - `--gimp-version X.Y` (e.g. `--gimp-version 3.0`): install for a specific GIMP version. Run the script once per version to install for several versions side by side.
 
-    The Super Resolution models are included with the plugins. FastSD downloads its models the first time you use them. Image Segmentation models are not bundled: pick them in the `-i` model setup (or later, see [Downloading more models later](#downloading-more-models-later)), because the Image Segmentation dialog only lists installed models.
+    The Super Resolution models are included with the plugins. FastSD downloads its models the first time you use them. Image Segmentation models are not bundled, and the Image Segmentation dialog only lists installed models: pick them in the `-i` model setup, or install them later with the **Model** button in the Image Segmentation dialog (see [Downloading more models later](#downloading-more-models-later)).
 
     > __Important__:
     > The plugins record the location of `gimpenv3`. Don't move or rename `gimpenv3` or the repo after installing. If you do, run `install.bat` again from the folder that contains the repo.
@@ -146,7 +146,7 @@ C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe C:\Users\Public\GIMP\openvino-a
 ```
 Both offer the same Image Generation models, including [FLUX](./GIMP_ImageGeneration_Usage.md#flux-text-to-image-models) and [Qwen-Image and Z-Image-Turbo](./GIMP_ImageGeneration_Usage.md#qwen-image-and-z-image-turbo).
 
-Models for **Image Segmentation** are only offered by the console model downloader: they are the entries named "Image Segmentation: ..." in the same menu. See [Image Segmentation](../README.md#openvino-image-segmentation-plugin) for the available models.
+Install models for **Image Segmentation** with the **Model** button in the Image Segmentation dialog, or with the console model downloader, where they are the entries named "Image Segmentation: ...". The Image Generation **Model** window does not list them. See [Image Segmentation](../README.md#openvino-image-segmentation-plugin) for the available models.
 
 Models are stored in `%USERPROFILE%\openvino-ai-plugins-gimp\weights`, separate from the cloned repo, and are kept when you update or reinstall the plugins. To change the model base directory, set `GIMP_OPENVINO_MODELS_PATH` before installing and keep it set when running the downloader or starting GIMP.
 

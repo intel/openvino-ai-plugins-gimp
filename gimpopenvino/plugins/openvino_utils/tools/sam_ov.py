@@ -31,12 +31,20 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+def write_status(path, data):
+    """Progress reports are best effort: on Windows the file can be briefly locked by its reader."""
+    try:
+        write_json(path, data)
+    except OSError:
+        pass
+
+
 def run_request(request, work_dir, weight_path, status):
     model_name = request.get("model_name", DEFAULT_SAM_MODEL)
     device = request.get("device_name", "CPU")
     mode = request.get("mode", "prompt")
 
-    sam = SamOV(weight_path, model_name, device, status=lambda msg: status(msg))
+    sam = SamOV(weight_path, model_name, device, status=status)
     image = cv2.imread(os.path.join(work_dir, "cache.png"), cv2.IMREAD_COLOR)
     if image is None:
         raise RuntimeError("Could not read the input image cache.png")
@@ -75,6 +83,8 @@ def main():
                         help="download and convert these models (comma separated, or 'all'), then exit")
     parser.add_argument("--force", action="store_true", help="with --convert, convert models again even if present")
     parser.add_argument("--list", action="store_true", help="list the available models and exit")
+    parser.add_argument("--status-file", metavar="PATH",
+                        help="with --convert, write the progress as JSON to this file (used by the model installer UI)")
     args = parser.parse_args()
 
     if args.list:
@@ -97,7 +107,11 @@ def main():
                 continue
             print(f"Installing {SAM_MODELS[name]['name']}...")
             try:
-                convert_model(weight_path, name)
+                if args.status_file:
+                    convert_model(weight_path, name, status=lambda message, progress=None: write_status(
+                        args.status_file, {"model_name": name, "message": message, "progress": progress}))
+                else:
+                    convert_model(weight_path, name)
                 print(f"Installed {SAM_MODELS[name]['name']}.")
             except Exception:
                 traceback.print_exc()
@@ -111,7 +125,7 @@ def main():
     status_file = os.path.join(work_dir, "sam_status.json")
 
     def status(message, progress=None):
-        write_json(status_file, {"message": message, "progress": progress})
+        write_status(status_file, {"message": message, "progress": progress})
 
     with open(run_file, "r") as file:
         request = json.load(file)

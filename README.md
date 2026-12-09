@@ -134,7 +134,11 @@ The very first time you do "Load Models", it may take a few minutes. Subsequent 
 ### OpenVINO™ Image Segmentation Plugin
 **Layer → OpenVINO-AI-Plugins → Image Segmentation** segments objects with [Segment Anything (SAM)](https://segment-anything.com/) and [SAM 2](https://ai.meta.com/sam2/) models. It replaces the earlier Semantic Segmentation plugin (deeplabv3 and semantic-segmentation-adas-0001); reinstalling the plugins removes that plugin and its models.
 
-**Installing models.** Image Segmentation models are not bundled with the plugins, and the dialog only lists models that are installed. Install them in the model setup that `install.sh -i` / `install.bat -i` starts (or run `model_setup.py` later, see the install guides): pick the "Image Segmentation" entries in the same menu as the Image Generation models. Each model is downloaded from Hugging Face and converted to OpenVINO™ into `weights/sam-ov` in the models folder, which can take a few minutes. Available models:
+**Installing models.** Image Segmentation models are not bundled with the plugins, and the dialog only lists models that are installed. Install them in either of these ways:
+- In GIMP: click the **Model** button in the Image Segmentation dialog. The model installer lists every model with its download size; click **Install** to download and convert a model (with a progress bar and **Cancel**) or **Remove** to delete one. Installs run one at a time and further installs wait in a queue. Closing the installer stops a running install. If no model is installed yet, the installer opens by itself when you start the plugin.
+- While installing the plugins: the model setup that `install.sh -i` / `install.bat -i` starts (or `model_setup.py` later, see the install guides) lists the "Image Segmentation" models in the same menu as the Image Generation models.
+
+Each model is downloaded from Hugging Face and converted to OpenVINO™ into `weights/sam-ov` in the models folder, which takes a few minutes and several GB of memory for the larger models. If an install fails, the installer shows the error and keeps its log (`sam_install_<model>.log`) in the models folder. Available models:
 
 | Model | Notes |
 | --- | --- |
@@ -145,7 +149,7 @@ The very first time you do "Load Models", it may take a few minutes. Subsequent 
 Models can also be installed from a script with the plug-in's Python environment: `python <plug-ins folder>/openvino_utils/tools/sam_ov.py --convert slimsam-77,sam2.1-hiera-small` (or `all`; `--list` shows the model names, `--force` converts a model again).
 
 **Using the plugin.** The dialog has these options:
-- **Model Name** - one of the installed models.
+- **Model** - pick one of the installed models from the list. The **Model** button next to it opens the model installer.
 - **Device Name** - CPU, GPU or NPU for the image encoder. The mask decoder runs on CPU when NPU is chosen.
 - **Mode**
   - **Selection box / path points** - before running the plugin, draw a rough selection around the object and/or use the Paths tool to place anchors on the object, and keep that path selected. The bounding box of the selection and the anchors of the selected paths are the prompts. Anchors of a selected path whose name starts with `-` (e.g. `-exclude`) mark areas to leave out.

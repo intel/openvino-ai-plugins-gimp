@@ -105,7 +105,7 @@ This should print e.g. `['CPU', 'GPU', 'NPU']`. If you install or update GPU or 
    chmod +x openvino-ai-plugins-gimp/install.sh
    ./openvino-ai-plugins-gimp/install.sh -i
    ```
-   Leave out `-i` to install only the plugins. The script prints the GIMP version it installed the plugins for; to choose it yourself, add `--gimp-version X.Y` (e.g. `--gimp-version 3.0`). The Super Resolution models are included with the plugins. FastSD downloads its models the first time you use them. Image Segmentation models are not bundled: pick them in the `-i` model setup (or later, see below), because the Image Segmentation dialog only lists installed models.
+   Leave out `-i` to install only the plugins. The script prints the GIMP version it installed the plugins for; to choose it yourself, add `--gimp-version X.Y` (e.g. `--gimp-version 3.0`). The Super Resolution models are included with the plugins. FastSD downloads its models the first time you use them. Image Segmentation models are not bundled, and the Image Segmentation dialog only lists installed models: pick them in the `-i` model setup, or install them later with the **Model** button in the Image Segmentation dialog (or the downloader below).
 
 > **Important:** The script creates the virtual environment in the directory you run it from, and the plugins record that location. Always run it from `$HOME/GIMP`, and don't move or rename `gimpenv3` or the repo afterwards. If you do, re-run the install script.
 
