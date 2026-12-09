@@ -984,7 +984,7 @@ def run(procedure, run_mode, image, layer, config, data):
                 return
             model_management_window = ModelManagementWindow(
                 config_path_dir, python_path, populate_model_combo,
-                model_details=model_list_result["details"])
+                model_details=model_list_result["details"], parent=dialog)
             # 'populate_model_combo' is also called by the model manager window after an install.
             populate_model_combo(model_management_window.get_installed_model_list())
             label.set_sensitive(True)

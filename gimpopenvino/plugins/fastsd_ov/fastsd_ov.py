@@ -829,7 +829,7 @@ class FastSDPlugin(Gimp.PlugIn):
 
             def on_edit_models_clicked(button):
                 models_before = self.models
-                dlg = ModelManagerDialog()
+                dlg = ModelManagerDialog(parent=dialog)
                 response = dlg.run()
                 self._load_model_config()
                 models_after = self.models

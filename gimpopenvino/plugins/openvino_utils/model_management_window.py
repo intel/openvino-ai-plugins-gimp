@@ -110,10 +110,14 @@ class ErrorWindow(Gtk.Dialog):
         self.show_all()
 
 class ModelManagementWindow(Gtk.Window):
-    def __init__(self, config_path, python_path, models_updated_callback, model_details=None):
+    def __init__(self, config_path, python_path, models_updated_callback, model_details=None, parent=None):
         """model_details: the result of fetch_model_details(), if the caller already has it.
-        Otherwise the server is started and the list fetched here, blocking the caller."""
-        Gtk.Window.__init__(self, title="Image Generation Model Management")
+        Otherwise the server is started and the list fetched here, blocking the caller.
+        parent: the window to keep this one in front of (modal to it)."""
+        Gtk.Window.__init__(self, title="Image Generation Model Management",
+                            transient_for=parent, modal=parent is not None)
+        self.set_destroy_with_parent(True)
+        self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
         #self.set_default_size(1200, 800)
 
         #self.hide()
@@ -229,6 +233,7 @@ class ModelManagementWindow(Gtk.Window):
         self.show_all()
         for description in self.expanded_descriptions:
             description.set_visible(False)
+        self.present()
 
     def __del__(self):
         # stop the polling thread.
