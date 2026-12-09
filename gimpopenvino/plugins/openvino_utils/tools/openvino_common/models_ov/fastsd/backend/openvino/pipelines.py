@@ -34,7 +34,9 @@ if is_openvino_device():
         OVStableDiffusionXLImg2ImgPipeline,
         OVStableDiffusionXLPipeline,
     )
-
+from backend.openvino.ov_flux2klein_pipeline import OVFlux2KleinPipeline
+from backend.openvino.ov_flux3_image_klein_pipeline import OVFlux3KleinPipeline
+from backend.openvino.ov_iris_turbo_pipeline import OVIrisTurboPipeline
 
 def ov_load_tiny_autoencoder(
     pipeline: Any,
@@ -111,10 +113,52 @@ def get_ov_diffusion_pipeline(
     pipeline = None
     if OVDiffusionPipeline:
         pipeline = OVDiffusionPipeline.from_pretrained(
+            model_id,
+            local_files_only=use_local_model,
+            ov_config={"CACHE_DIR": ""},
+            device=os.environ["DEVICE"].upper(),
+        )
+
+    return pipeline
+
+
+def get_flux_klein_pipeline(
+    model_id: str,
+    use_local_model: bool = False,
+    device: str = "CPU",
+) -> OVFlux2KleinPipeline:
+    pipeline = OVFlux2KleinPipeline.from_pretrained(
         model_id,
         local_files_only=use_local_model,
         ov_config={"CACHE_DIR": ""},
-        device=os.environ["DEVICE"].upper(),
-        )
-    
+        device=device.upper(),
+    )
+    return pipeline
+
+
+def get_flux3_image_klein_pipeline(
+    model_id: str,
+    use_local_model: bool = False,
+    device: str = "CPU",
+) -> OVFlux3KleinPipeline:
+    pipeline = OVFlux3KleinPipeline.from_pretrained(
+        model_id,
+        local_files_only=use_local_model,
+        ov_config={"CACHE_DIR": ""},
+        device=device.upper(),
+    )
+    return pipeline
+
+
+def get_iris_pipeline(
+    model_id: str,
+    use_local_model: bool = False,
+    device: str = "CPU",
+) -> OVIrisTurboPipeline:
+    pipeline = OVIrisTurboPipeline.from_pretrained(
+        model_id,
+        local_files_only=use_local_model,
+        ov_config={"CACHE_DIR": ""},
+        device=device.upper(),
+    )
     return pipeline

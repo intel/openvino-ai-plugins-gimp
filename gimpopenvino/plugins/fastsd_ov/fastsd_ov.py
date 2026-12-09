@@ -34,6 +34,9 @@ MODEL_DISPLAY_TEXT_MAX_LENGTH = 40
 STABLE_DIFFUSION_OV_SERVER = "stable_diffusion_ov_server.py"
 CONFIG_FILE = os.path.join(config_path_dir, "fastsd_models.json")
 FASTSD_CACHE_CONFIG = "gimp_openvino_run_fastsd.json"
+DEFAULT_IMAGE_SIZES = [256, 512, 768, 1024]
+IRIS_IMAGE_SIZE = 1024
+IRIS_INFERENCE_STEPS = 4
 
 
 class ModelManagerDialog(Gtk.Dialog):
@@ -503,15 +506,46 @@ class FastSDPlugin(Gimp.PlugIn):
         else:
             if "NPU" in devices:
                 devices.remove("NPU")
-            if "GPU" in devices:
-                if "int8" in model_name.lower():
-                    devices.remove("GPU")
-                if model_name == "rupeshs/sana-sprint-0.6b-openvino-int4":
-                    devices.remove("GPU")
+            if (
+                "int8" in model_name.lower() and "iris" not in model_name.lower()
+            ) or model_name == "rupeshs/sana-sprint-0.6b-openvino-int4":
+                devices = [device for device in devices if not device.startswith("GPU")]
             for device_name in devices:
                 self.device_combo.append_text(device_name)
         cur_index = self.find_index_by_text(self.device_combo, cur_device)
         self.device_combo.set_active(cur_index if cur_index != -1 else 0)
+
+    @staticmethod
+    def _is_iris_model(model_name) -> bool:
+        return bool(model_name) and "iris" in model_name.lower()
+
+    @staticmethod
+    def _set_size_options(combo, sizes, preferred_size=None):
+        size_texts = [str(size) for size in sizes]
+        selected_size = preferred_size or combo.get_active_text()
+        combo.remove_all()
+        for size_text in size_texts:
+            combo.append_text(size_text)
+        if selected_size in size_texts:
+            combo.set_active(size_texts.index(selected_size))
+        else:
+            combo.set_active(len(size_texts) - 1)
+
+    def _apply_model_constraints(self, model_name):
+        """Limit image size options to what the model supports."""
+        if self._is_iris_model(model_name):
+            if self.saved_image_size is None:
+                self.saved_image_size = (
+                    self.width_combo.get_active_text(),
+                    self.height_combo.get_active_text(),
+                )
+            self._set_size_options(self.width_combo, [IRIS_IMAGE_SIZE])
+            self._set_size_options(self.height_combo, [IRIS_IMAGE_SIZE])
+        else:
+            width, height = self.saved_image_size or (None, None)
+            self.saved_image_size = None
+            self._set_size_options(self.width_combo, DEFAULT_IMAGE_SIZES, width)
+            self._set_size_options(self.height_combo, DEFAULT_IMAGE_SIZES, height)
 
     def get_model_full_path(self):
         tree_iter = self.model_combo.get_active_iter()
@@ -541,6 +575,7 @@ class FastSDPlugin(Gimp.PlugIn):
         self.supported_devices = []
         self.model_path = None
         self.is_model_changed = False
+        self.saved_image_size = None
         self.executor = ThreadPoolExecutor()
         self.init_ui_settings()
 
@@ -660,10 +695,8 @@ class FastSDPlugin(Gimp.PlugIn):
             width_label.set_valign(Gtk.Align.CENTER)
 
             self.width_combo = Gtk.ComboBoxText()
-            self.width_combo.append_text("256")
-            self.width_combo.append_text("512")
-            self.width_combo.append_text("768")
-            self.width_combo.append_text("1024")
+            for size in DEFAULT_IMAGE_SIZES:
+                self.width_combo.append_text(str(size))
             self.width_combo.set_active(0)
 
             grid.attach(width_label, 0, 2, 1, 1)
@@ -674,10 +707,8 @@ class FastSDPlugin(Gimp.PlugIn):
             height_label.set_valign(Gtk.Align.CENTER)
 
             self.height_combo = Gtk.ComboBoxText()
-            self.height_combo.append_text("256")
-            self.height_combo.append_text("512")
-            self.height_combo.append_text("768")
-            self.height_combo.append_text("1024")
+            for size in DEFAULT_IMAGE_SIZES:
+                self.height_combo.append_text(str(size))
             self.height_combo.set_active(0)
 
             grid.attach(height_label, 0, 3, 1, 1)
@@ -734,6 +765,7 @@ class FastSDPlugin(Gimp.PlugIn):
                     else:
                         self.generate_button.set_sensitive(True)
                 self._update_devices_combo(model_name)
+                self._apply_model_constraints(model_name)
                 self.is_model_changed = False
 
             self.device_combo.connect("changed", on_device_changed)
@@ -758,6 +790,8 @@ class FastSDPlugin(Gimp.PlugIn):
             else:
                 self.generate_button.set_sensitive(False)
                 self.is_model_loaded = False
+
+            self._apply_model_constraints(self.get_model_full_path())
 
             def on_load_model_clicked(button):
                 self.model_path = self.get_model_full_path()
@@ -838,6 +872,14 @@ class FastSDPlugin(Gimp.PlugIn):
                         show_error_dialog(
                             dialog,
                             "Error : SANA Sprint models needs 2 inference steps, please set it in the options.",
+                        )
+                        return
+                if self._is_iris_model(self.model_path):
+                    inference_steps = int(self.inference_scale.get_value())
+                    if inference_steps != IRIS_INFERENCE_STEPS:
+                        show_error_dialog(
+                            dialog,
+                            f"Error : Iris Turbo model needs {IRIS_INFERENCE_STEPS} inference steps, please set it in the options.",
                         )
                         return
 
