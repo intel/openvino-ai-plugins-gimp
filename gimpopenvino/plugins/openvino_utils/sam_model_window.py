@@ -48,10 +48,18 @@ def _format_size(megabytes):
 
 
 class SamModelDialog(Gtk.Dialog):
-    def __init__(self, parent, config_path_output):
-        Gtk.Dialog.__init__(self, title="Image Segmentation Models", transient_for=parent, modal=True)
+    """Non-modal model installer. on_change() is called after a model is installed or removed."""
+
+    def __init__(self, parent, config_path_output, on_change=None):
+        Gtk.Dialog.__init__(self, title="Image Segmentation Models", transient_for=parent,
+                            destroy_with_parent=True)
         self.add_button("_Close", Gtk.ResponseType.CLOSE)
         self.set_default_size(620, -1)
+        # The parent dialog runs modally (Gtk.Dialog.run), which would block input to every window
+        # in its window group; a separate group keeps both windows usable at the same time.
+        self._window_group = Gtk.WindowGroup()
+        self._window_group.add_window(self)
+        self._on_change = on_change or (lambda: None)
 
         self._python_path = config_path_output["python_path"]
         self._weight_path = config_path_output["weight_path"]
@@ -60,7 +68,6 @@ class SamModelDialog(Gtk.Dialog):
         self._queue = []
         self._current = None
         self._poll_id = None
-        self.changed = False
 
         grid = Gtk.Grid(row_spacing=12, column_spacing=20)
         grid.set_border_width(20)
@@ -194,8 +201,8 @@ class SamModelDialog(Gtk.Dialog):
             os.remove(current["status_file"])
         self._show_idle_row(name)
         if current["process"].returncode == 0 and is_sam_model_installed(self._weight_path, name):
-            self.changed = True
             os.remove(current["log"])
+            self._on_change()
             return
         try:
             with open(current["log"], "r", errors="replace") as file:
@@ -208,9 +215,8 @@ class SamModelDialog(Gtk.Dialog):
     def _show_error(self, name, summary, details):
         title = f"Could not install {self._catalog[name]['name']}: {summary}"
         dialog = ErrorWindow(self, GLib.markup_escape_text(title), details)
-        dialog.set_default_size(800, 400)
-        dialog.run()
-        dialog.destroy()
+        dialog.resize(800, 400)  # ErrorWindow is already shown at its own default size
+        dialog.connect("response", lambda d, _r: d.destroy())
 
     def _on_cancel_clicked(self, _button, name):
         if name in self._queue:
@@ -249,31 +255,28 @@ class SamModelDialog(Gtk.Dialog):
         confirm.destroy()
         if response == Gtk.ResponseType.YES:
             shutil.rmtree(sam_model_dir(self._weight_path, name), ignore_errors=True)
-            self.changed = True
             self._show_idle_row(name)
+            self._on_change()
 
     # Closing
 
-    def _on_response(self, _dialog, _response):
-        if self._current is None and not self._queue:
-            return
-        confirm = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
-                                    buttons=Gtk.ButtonsType.YES_NO,
-                                    text="Cancel the model installation?")
-        confirm.format_secondary_text("Installations stop when this window is closed.")
-        response = confirm.run()
-        confirm.destroy()
-        if response == Gtk.ResponseType.YES:
-            self._cancel_all()
-        else:
-            self._keep_open = True
+    @property
+    def busy(self):
+        return self._current is not None or bool(self._queue)
 
-    def run_until_closed(self):
-        """Run the dialog until it is closed. Returns True if models were installed or removed."""
-        while True:
-            self._keep_open = False
-            self.run()
-            if not self._keep_open:
-                break
+    def _on_response(self, _dialog, _response):
+        self.request_close()
+
+    def request_close(self):
+        """Close the window, asking first if models are being installed. Returns True if it closed."""
+        if self.busy:
+            confirm = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                        buttons=Gtk.ButtonsType.YES_NO,
+                                        text="Cancel the model installation?")
+            confirm.format_secondary_text("Installations stop when this window is closed.")
+            response = confirm.run()
+            confirm.destroy()
+            if response != Gtk.ResponseType.YES:
+                return False
         self.destroy()
-        return self.changed
+        return True

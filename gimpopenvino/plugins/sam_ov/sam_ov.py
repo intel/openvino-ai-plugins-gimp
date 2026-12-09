@@ -218,11 +218,6 @@ def run(procedure, run_mode, image, drawables, config, data):
     GimpUi.init("sam_ov.py")
 
     weight_path = config_path_output["weight_path"]
-    if not installed_sam_models(weight_path):
-        # Nothing to segment with yet: offer the model installer first.
-        SamModelDialog(None, config_path_output).run_until_closed()
-        if not installed_sam_models(weight_path):
-            return procedure.new_return_values(Gimp.PDBStatusType.CANCEL, GLib.Error())
 
     use_header_bar = Gtk.Settings.get_default().get_property("gtk-dialogs-use-header")
     dialog = GimpUi.Dialog(
@@ -266,8 +261,11 @@ def run(procedure, run_mode, image, drawables, config, data):
             grid.attach(label, 0, row, 1, 1)
         grid.attach(widget, 1, row, 1, 1)
 
+    installer = None
+    segmenting = False
+
     def update_model_combo():
-        """List only the installed models; called again after the model installer closes."""
+        """List only the installed models; called again whenever the model installer changes them."""
         nonlocal model_combo
         installed = installed_model_enum(weight_path)
         if installed.keys and config.get_property("model_name") not in installed.keys:
@@ -276,15 +274,29 @@ def run(procedure, run_mode, image, drawables, config, data):
         model_combo = GimpUi.prop_string_combo_box_new(config, "model_name", installed.get_tree_model(), 0, 1)
         grid.attach(model_combo, 1, 0, 1, 1)
         model_combo.show()
-        run_button.set_sensitive(bool(installed.keys))
+        if not segmenting:
+            run_button.set_sensitive(bool(installed.keys))
 
     update_model_combo()
 
-    def on_model_clicked(_button):
-        if SamModelDialog(dialog, config_path_output).run_until_closed():
-            update_model_combo()
+    def open_installer(*_args):
+        """Show the model installer next to this dialog; both stay usable."""
+        nonlocal installer
+        if installer is None:
+            installer = SamModelDialog(dialog, config_path_output, on_change=update_model_combo)
 
-    model_button.connect("clicked", on_model_clicked)
+            def forget(_window):
+                nonlocal installer
+                installer = None
+
+            installer.connect("destroy", forget)
+        installer.present()
+
+    def close_installer():
+        """Close the installer before this dialog closes. Returns False if the user keeps it installing."""
+        return installer is None or installer.request_close()
+
+    model_button.connect("clicked", open_installer)
 
     def update_mode_widgets(*_args):
         everything = config.get_property("mode") == "everything"
@@ -302,30 +314,42 @@ def run(procedure, run_mode, image, drawables, config, data):
     vbox.add(progress_bar)
     vbox.show_all()
 
+    def reset_controls():
+        nonlocal segmenting
+        segmenting = False
+        grid.set_sensitive(True)
+        run_button.set_sensitive(bool(installed_sam_models(weight_path)))
+        progress_bar.set_fraction(0.0)
+        progress_bar.set_text("")
+
     dialog.show()
+    if not installed_sam_models(weight_path):
+        # Nothing to segment with yet: open the model installer straight away.
+        open_installer()
     while True:
         response = dialog.run()
         if response == Gtk.ResponseType.OK:
+            segmenting = True
             grid.set_sensitive(False)
             run_button.set_sensitive(False)
             error = segment(image, config, config_path_output, progress_bar, dialog)
-            if error == CANCELLED:
-                dialog.destroy()
-                return procedure.new_return_values(Gimp.PDBStatusType.CANCEL, GLib.Error())
-            if error:
-                grid.set_sensitive(True)
-                run_button.set_sensitive(True)
-                progress_bar.set_fraction(0.0)
-                progress_bar.set_text("")
+            if error and error != CANCELLED:
+                reset_controls()
                 show_dialog(error, "Image Segmentation", "error", image_paths)
                 continue
+            status = Gimp.PDBStatusType.CANCEL if error == CANCELLED else Gimp.PDBStatusType.SUCCESS
+            if not close_installer():
+                reset_controls()
+                continue
             dialog.destroy()
-            return procedure.new_return_values(Gimp.PDBStatusType.SUCCESS, GLib.Error())
+            return procedure.new_return_values(status, GLib.Error())
         elif response == Gtk.ResponseType.APPLY:
             url = "https://github.com/intel/openvino-ai-plugins-gimp/blob/main/README.md"
             Gio.app_info_launch_default_for_uri(url, None)
             continue
         else:
+            if not close_installer():
+                continue
             dialog.destroy()
             return procedure.new_return_values(Gimp.PDBStatusType.CANCEL, GLib.Error())
 
