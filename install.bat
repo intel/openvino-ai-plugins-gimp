@@ -68,10 +68,32 @@ if /i "%script_dir%"=="%current_dir%" (
     echo. 
 )
 
-echo **** openvino-ai-plugins-gimp Setup started **** 
+echo **** openvino-ai-plugins-gimp Setup started ****
+
+REM Find the highest installed Python version below 3.15 (OpenVINO does not yet support 3.15+)
+setlocal enabledelayedexpansion
+set "PY_BEST_MINOR=-1"
+set "PY_BEST_VER="
+for /f "tokens=1" %%v in ('py -0p 2^>nul ^| findstr /r "^ *-V:3\."') do (
+    set "PY_VER=%%v"
+    set "PY_VER=!PY_VER:-V:=!"
+    for /f "tokens=2 delims=." %%m in ("!PY_VER!") do (
+        if %%m LSS 15 if %%m GTR !PY_BEST_MINOR! (
+            set "PY_BEST_MINOR=%%m"
+            set "PY_BEST_VER=!PY_VER!"
+        )
+    )
+)
+endlocal & set "PY_BEST_VER=%PY_BEST_VER%"
+if not defined PY_BEST_VER (
+    echo No supported Python installation ^(below 3.15^) found via the py launcher.
+    echo Install Python 3.12 or 3.14 and ensure it is registered with the py launcher.
+    exit /b 1
+)
+echo Using Python %PY_BEST_VER% for the virtual environment.
 
 REM Create a virtual environment
-call "python" -m venv gimpenv3 || (set "FAIL_MSG=Could not create the Python virtual environment gimpenv3" & goto fail)
+call py -%PY_BEST_VER% -m venv gimpenv3 || (set "FAIL_MSG=Could not create the Python virtual environment gimpenv3" & goto fail)
 
 if not exist "gimpenv3\Scripts\activate.bat" (set "FAIL_MSG=Could not find gimpenv3\Scripts\activate.bat" & goto fail)
 call "gimpenv3\Scripts\activate"
@@ -93,7 +115,7 @@ REM copy to gimp plugin dir
 REM robocopy exit codes 0-7 mean success, 8 and above mean at least one copy failed.
 echo Installing plugin in "%PLUGIN_DIR%"
 set COPY_FAILED=0
-for /d %%d in (openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov ) do (
+for /d %%d in (openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov ai_chat_ov ) do (
     robocopy "gimpenv3\Lib\site-packages\gimpopenvino\plugins\%%d" "%PLUGIN_DIR%\%%d" /mir /NFL /NDL /NJH /NJS /nc /ns /np
     if errorlevel 8 (
         echo ERROR: Could not copy the %%d plugin to "%PLUGIN_DIR%"

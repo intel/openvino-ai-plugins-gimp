@@ -306,7 +306,7 @@ def handle_client_data(data, conn, engine, model_name, model_path, scheduler):
                     os.remove(os.path.join(my_dir, f_name))
         except Exception as error:
             with open(os.path.join(weight_path, "..", "error_log.txt"), "w") as file:
-                traceback.print_exception("DEBUG THE ERROR", file=file)
+                traceback.print_exc(file=file)
     else:
         try:
             weight_path = get_weight_path()
