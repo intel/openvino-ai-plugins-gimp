@@ -108,6 +108,7 @@ class AIChatWindow(Gtk.Window):
         self._action_text = ""
         self._model_notes_shown = set()
         self._last_user_text = ""
+        self._seen_image_ids = None  # None until the first refresh, so the launch image is not 'new'
 
         self.connect("delete-event", self._on_close)
         self.connect("focus-in-event", lambda *_a: self._refresh_images())
@@ -339,6 +340,16 @@ class AIChatWindow(Gtk.Window):
         images = Gimp.get_images()
         for img in images:
             self.image_combo.append(str(img.get_id()), f"[{img.get_id()}] {img.get_name() or 'Untitled'}")
+        # The newest image wins (a Chat result or one the user opened); picking another in the list overrides it.
+        ids = {img.get_id() for img in images}
+        appeared = ids - self._seen_image_ids if self._seen_image_ids is not None else set()
+        self._seen_image_ids = ids
+        if appeared:
+            newest = max(appeared)
+            if self.image_combo.set_active_id(str(newest)):
+                name = next((img.get_name() for img in images if img.get_id() == newest), None)
+                self._log("system", f"Target image is now [{newest}] {name or 'Untitled'}.")
+                return False
         for candidate in (current, str(self.launch_image_id) if self.launch_image_id is not None else None):
             if candidate and self.image_combo.set_active_id(candidate):
                 return False
@@ -647,6 +658,7 @@ class AIChatWindow(Gtk.Window):
             ok, message = False, error
         self._set_busy(False)
         self._finish_action(ok, message)
+        self._refresh_images()  # a result opened as a new image becomes the target
         return False
 
     def _finish_action(self, ok, message):
