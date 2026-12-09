@@ -27,6 +27,7 @@ from chat_actions_schema import (  # noqa: E402
     validate_action,
 )
 from chat_actions_schema import SD_MODELS, infer_sd_model, installed_sd_models, resolve_sd_model  # noqa: E402
+from chat_actions_schema import sd_power_modes_supported  # noqa: E402
 from chat_actions_schema import detect_conflict, infer_scale, is_help_question, unsupported_setting_notes  # noqa: E402
 from chat_actions_schema import is_capability_question  # noqa: E402
 from chat_actions_schema import names_model_exactly  # noqa: E402
@@ -35,6 +36,9 @@ from chat_actions_schema import format_super_resolution_models, is_super_resolut
 from chat_actions_schema import build_system_prompt, installed_models_context  # noqa: E402
 from chat_actions_schema import infer_guidance, infer_num_images, infer_seed, infer_steps  # noqa: E402
 from chat_actions_schema import sd_default_settings, sd_ignores_negative_prompt  # noqa: E402
+from chat_actions_schema import sd_max_guidance, sd_supports_img2img  # noqa: E402
+from chat_actions_schema import fit_sd_size, infer_height, infer_size, infer_width, sd_size_rules  # noqa: E402
+from chat_actions_schema import refresh_local_sd_models, sd_model_name  # noqa: E402
 
 TOOLS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "gimpopenvino", "plugins", "openvino_utils", "tools")
 
@@ -265,8 +269,140 @@ class SdSettingsTests(unittest.TestCase):
         self.assertEqual(sd_default_settings("sdxl_turbo_square"), (2, 0.1))
         self.assertEqual(sd_default_settings("sd_3.5_med_turbo_square"), (6, 0.8))
         self.assertEqual(sd_default_settings("sd_1.5_square"), (20, 7.5))
-        self.assertTrue(sd_ignores_negative_prompt("sdxl_base_1.0_square"))
-        self.assertFalse(sd_ignores_negative_prompt("sd_1.5_square"))
+        self.assertEqual(sd_default_settings("flux_1_schnell_int4"), (4, 0.0))
+        self.assertEqual(sd_default_settings("qwen_image"), (50, 4.0))
+        self.assertEqual(sd_default_settings("not_a_model"), (20, 7.5))
+        self.assertEqual(sd_max_guidance("sdxl_turbo_square"), 1.0)
+        self.assertEqual(sd_max_guidance("z_image_turbo"), 0.0)
+        self.assertIsNone(sd_max_guidance("sdxl_base_1.0_square"))
+        self.assertIsNone(sd_max_guidance("sd_1.5_square"))
+
+    def test_negative_prompt_support_follows_catalog(self):
+        for model in ("sdxl_turbo_square", "sd_1.5_square_lcm", "sd_3.5_med_turbo_square", "flux_1_schnell_int4"):
+            self.assertTrue(sd_ignores_negative_prompt(model, 7.5), model)
+        self.assertFalse(sd_ignores_negative_prompt("sdxl_base_1.0_square", 7.5))
+        self.assertTrue(sd_ignores_negative_prompt("sdxl_base_1.0_square", 1.0))  # GenAI drops it at guidance <= 1
+        self.assertFalse(sd_ignores_negative_prompt("sd_1.5_square", 1.0))
+        self.assertFalse(sd_ignores_negative_prompt("not_a_model", 7.5))
+
+    def test_img2img_only_for_legacy_models(self):
+        for model in ("sd_1.5_square", "sd_1.5_square_int8", "sd_1.4"):
+            self.assertTrue(sd_supports_img2img(model), model)
+        for model in ("sdxl_turbo_square", "sd_1.5_square_lcm", "qwen_image", "flux_1_fill_dev", "local-0123abcd"):
+            self.assertFalse(sd_supports_img2img(model), model)
+
+    def test_output_size_is_read_from_the_message(self):
+        for text, expected in {
+            "generate a cat at 1024x768": (1024, 768),
+            "a cat, 1024 x 768": (1024, 768),
+            "512 by 512 please": (512, 512),
+            "size 2048×1024": (2048, 1024),
+        }.items():
+            self.assertEqual(infer_size(text), expected, text)
+            self.assertEqual((infer_width(text), infer_height(text)), expected, text)
+        for text in ("upscale 2x", "make 4 images", "1.5x brighter", "a 3 by 3 grid", "generate a cat"):
+            self.assertIsNone(infer_size(text), text)
+            self.assertIsNone(infer_width(text), text)
+
+    def test_output_size_is_removed_from_the_prompt_and_described(self):
+        from chat_actions_schema import ACTIONS, user_prompt
+
+        for text, expected in {
+            "generate a cat at 1024x768": "a cat",
+            "generate a red car 512 by 512 with qwen image": "a red car",
+            "create a castle, size 1024 x 1024": "a castle",
+        }.items():
+            self.assertEqual(user_prompt(text), expected, text)
+        params = {"prompt": "a cat", "num_images": 1, "width": 1024, "height": 768}
+        self.assertEqual(describe_action("generate_image", params), 'Generate a new image: "a cat", 1024x768')
+        self.assertTrue(validate_action("generate_image", params)[0])
+        for bad in ({"width": 10, "height": 768}, {"width": 1024, "height": 9000}):
+            self.assertFalse(validate_action("generate_image", {"prompt": "a cat", **bad})[0], bad)
+        self.assertNotIn("width", ACTIONS["img2img"]["params"])
+
+    def test_size_rules_follow_the_installed_export(self):
+        import tempfile
+
+        def export(weights, model_id, pipeline, downsample=None):
+            path = os.path.join(weights, *SD_MODELS[model_id]["subdir"])
+            os.makedirs(os.path.join(path, "vae_decoder"))
+            with open(os.path.join(path, "model_index.json"), "w") as f:
+                json.dump({"_class_name": pipeline}, f)
+            if downsample:
+                with open(os.path.join(path, "vae_decoder", "config.json"), "w") as f:
+                    json.dump({"temperal_downsample": [True] * downsample}, f)
+
+        with tempfile.TemporaryDirectory() as weights:
+            self.assertIsNone(sd_size_rules(weights, "qwen_image_2_1"))  # not installed
+            export(weights, "qwen_image_2_1", "QwenImagePipeline", downsample=4)
+            export(weights, "z_image_turbo", "ZImagePipeline")
+            export(weights, "sdxl_turbo_square", "StableDiffusionXLPipeline")
+            self.assertEqual(sd_size_rules(weights, "qwen_image_2_1"), (256, 2048, 32))
+            self.assertEqual(sd_size_rules(weights, "z_image_turbo"), (256, 2048, 16))
+            self.assertIsNone(sd_size_rules(weights, "sdxl_turbo_square"))
+            self.assertIsNone(sd_size_rules(weights, "sd_1.5_square"))
+            self.assertIsNone(sd_size_rules(weights, "not_a_model"))
+
+    def test_size_is_rounded_to_what_the_model_accepts(self):
+        rules = (256, 2048, 32)
+        self.assertEqual(fit_sd_size(1024, 768, rules), (1024, 768))
+        self.assertEqual(fit_sd_size(1000, 700, rules), (992, 704))
+        self.assertEqual(fit_sd_size(5000, 100, rules), (2048, 256))
+
+    def test_users_own_exports(self):
+        import tempfile
+        from chat_actions_schema import user_prompt
+
+        def export(weights, folder, pipeline, complete=True):
+            path = os.path.join(weights, *folder.split("/"))
+            os.makedirs(os.path.join(path, "unet"))
+            with open(os.path.join(path, "model_index.json"), "w") as f:
+                json.dump({"_class_name": pipeline}, f)
+            if complete:
+                open(os.path.join(path, "unet", "openvino_model.xml"), "w").close()
+
+        self.addCleanup(refresh_local_sd_models, "", True)
+        with tempfile.TemporaryDirectory() as weights:
+            export(weights, "my-models/dreamshaper-xl", "StableDiffusionXLPipeline")
+            export(weights, "my-models/big-flux", "FluxPipeline")
+            export(weights, "my-models/fill-it", "StableDiffusionXLInpaintPipeline")  # needs a mask
+            export(weights, "my-models/half-downloaded", "StableDiffusionXLPipeline", complete=False)
+            refresh_local_sd_models(weights, force=True)
+
+            own = [m for m in installed_sd_models(weights) if m.startswith("local-")]
+            self.assertEqual({sd_model_name(m) for m in own}, {"my-models/dreamshaper-xl", "my-models/big-flux"})
+            xl = next(m for m in own if sd_model_name(m).endswith("dreamshaper-xl"))
+            flux = next(m for m in own if sd_model_name(m).endswith("big-flux"))
+
+            for text in ("generate a cat with dreamshaper xl", "use my dreamshaper-xl", "the dreamshaper_xl model"):
+                self.assertEqual(infer_sd_model(text), xl, text)
+            for text in ("a cat in dreamshaper xl style", "generate a dreamshaper cat", "use the fill-it model"):
+                self.assertNotEqual(infer_sd_model(text), xl, text)
+            self.assertIsNone(infer_sd_model("use the fill-it model"))
+            self.assertEqual(infer_sd_model("use sdxl turbo"), "sdxl_turbo_square")
+            self.assertEqual(user_prompt("generate a cat with dreamshaper xl"), "a cat")
+
+            self.assertTrue(validate_action("generate_image", {"prompt": "a cat", "model": xl})[0])
+            self.assertFalse(validate_action("generate_image", {"prompt": "a cat", "model": "local-nope"})[0])
+            self.assertIn("my-models/dreamshaper-xl", describe_action("generate_image", {"prompt": "a cat", "model": xl}))
+            self.assertEqual(sd_default_settings(xl), (None, None))
+            self.assertIsNone(sd_max_guidance(xl))
+            self.assertFalse(sd_supports_img2img(xl))
+            self.assertEqual(resolve_sd_model(xl, own), (xl, ""))
+            model, error = resolve_sd_model("local-gone", own)
+            self.assertIsNone(model)
+            self.assertIn("my-models/dreamshaper-xl", error)
+            self.assertIsNone(sd_size_rules(weights, xl))
+            self.assertEqual(sd_size_rules(weights, flux), (256, 2048, 16))
+            self.assertIn("my-models/big-flux", installed_models_context(weights))
+
+            export(weights, "other/dreamshaper-xl", "StableDiffusionXLPipeline")  # same folder name
+            refresh_local_sd_models(weights, force=True)
+            ids = {sd_model_name(m): m for m in installed_sd_models(weights) if m.startswith("local-")}
+            self.assertEqual(infer_sd_model("use my-models/dreamshaper-xl"), ids["my-models/dreamshaper-xl"])
+            self.assertEqual(infer_sd_model("use other/dreamshaper-xl"), ids["other/dreamshaper-xl"])
+        refresh_local_sd_models("", force=True)
+        self.assertFalse(validate_action("generate_image", {"prompt": "a cat", "model": xl})[0])
 
     def test_server_applies_stated_settings_per_request(self):
         class Stub(server.LocalBackend):
@@ -482,15 +618,34 @@ class ModelSelectionTests(unittest.TestCase):
             "stable diffusion 1.5 int8": "sd_1.5_square_int8",
             "try sd 3.5": "sd_3.5_med_turbo_square",
             "try sd3": "sd_3.0_med_diffuser_square",
+            "use flux": "flux_1_schnell_int4",
+            "generate a cat with FLUX.1 schnell": "flux_1_schnell_int4",
+            "use flux 2 klein": "flux_2_klein_4b",
+            "use qwen image": "qwen_image",
+            "use Qwen-Image-2.1": "qwen_image_2_1",
+            "try z-image turbo": "z_image_turbo",
         }
         for text, expected in cases.items():
             self.assertEqual(infer_sd_model(text), expected, text)
 
+    def test_new_model_names_are_removed_from_the_prompt(self):
+        from chat_actions_schema import user_prompt
+
+        cases = {
+            "generate a cat with FLUX.1 schnell": "a cat",
+            "use qwen image 2.1 to draw a red fox": "a red fox",
+            "draw a dog using z-image turbo": "a dog",
+            "generate a flux capacitor poster": "a flux capacitor poster",
+        }
+        for text, expected in cases.items():
+            self.assertEqual(user_prompt(text), expected, text)
+
     def test_no_model_mentioned(self):
-        for text in ("generate a blue car", "a landscape with 3 cats", "make it 1.5 times brighter"):
+        for text in ("generate a blue car", "a landscape with 3 cats", "make it 1.5 times brighter", "ask qwen a question",
+                     "make a flux capacitor poster"):
             self.assertIsNone(infer_sd_model(text), text)
 
-    def test_table_matches_model_manager(self):
+    def test_table_matches_image_model_catalogs(self):
         import ast
 
         with open(os.path.join(TOOLS_DIR, "model_manager.py"), "r", encoding="utf-8") as f:
@@ -500,10 +655,18 @@ class ModelSelectionTests(unittest.TestCase):
             for node in tree.body
             if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "g_supported_model_map"
         )
+        with open(os.path.join(TOOLS_DIR, "genai_models.json"), encoding="utf-8") as f:
+            genai_catalogue = json.load(f)
         for model_id, spec in SD_MODELS.items():
-            self.assertIn(model_id, catalogue)
-            self.assertEqual(spec["subdir"], catalogue[model_id]["install_subdir"], model_id)
-            self.assertEqual(spec["name"], catalogue[model_id]["name"], model_id)
+            if model_id in genai_catalogue:
+                self.assertNotEqual(genai_catalogue[model_id].get("kind"), "inpainting", model_id)
+                self.assertEqual(spec["name"], genai_catalogue[model_id]["name"], model_id)
+            else:
+                self.assertIn(model_id, catalogue)
+                self.assertEqual(spec["subdir"], catalogue[model_id]["install_subdir"], model_id)
+                self.assertEqual(spec["name"], catalogue[model_id]["name"], model_id)
+        for model_id in ("flux_1_schnell_int4", "flux_2_klein_4b", "qwen_image", "qwen_image_2_1", "z_image_turbo"):
+            self.assertIn(model_id, SD_MODELS)  # a renamed catalog id would otherwise drop the model silently
 
     def test_installed_and_resolve(self):
         import tempfile
@@ -511,12 +674,19 @@ class ModelSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as weights:
             for model_id in ("sd_1.5_square_lcm", "sdxl_turbo_square"):
                 path = os.path.join(weights, *SD_MODELS[model_id]["subdir"])
-                os.makedirs(path)
-                open(os.path.join(path, "install_info.json"), "w").close()
-            os.makedirs(os.path.join(weights, *SD_MODELS["sd_1.5_square"]["subdir"]))  # dir without marker
+                os.makedirs(os.path.join(path, "unet"))
+                open(os.path.join(path, "model_index.json"), "w").close()
+                open(os.path.join(path, "unet", "openvino_model.xml"), "w").close()
+            incomplete = os.path.join(weights, *SD_MODELS["sdxl_base_1.0_square"]["subdir"])
+            os.makedirs(incomplete)
+            open(os.path.join(incomplete, "model_index.json"), "w").close()  # no exported components
+            legacy = os.path.join(weights, *SD_MODELS["sd_1.5_square"]["subdir"])
+            os.makedirs(legacy)  # dir without install_info.json
 
-            installed = installed_sd_models(weights)
-            self.assertEqual(set(installed), {"sd_1.5_square_lcm", "sdxl_turbo_square"})
+            self.assertEqual(set(installed_sd_models(weights)), {"sd_1.5_square_lcm", "sdxl_turbo_square"})
+            open(os.path.join(legacy, "install_info.json"), "w").close()
+            self.assertIn("sd_1.5_square", installed_sd_models(weights))
+            installed = [m for m in installed_sd_models(weights) if m != "sd_1.5_square"]
             self.assertEqual(resolve_sd_model("sdxl_turbo_square", installed), ("sdxl_turbo_square", ""))
             model, note = resolve_sd_model("sdxl_base_1.0_square", installed)
             self.assertEqual(model, "sdxl_turbo_square")
@@ -524,6 +694,17 @@ class ModelSelectionTests(unittest.TestCase):
             model, error = resolve_sd_model("sd_3.5_med_turbo_square", installed)
             self.assertIsNone(model)
             self.assertIn("Stable Diffusion XL Turbo", error)
+
+    def test_power_modes_follow_catalog_and_devices(self):
+        with tempfile.TemporaryDirectory() as weights:
+            devices = ["CPU", "GPU", "NPU"]
+            self.assertTrue(sd_power_modes_supported("sdxl_turbo_square", weights, devices, "4000"))
+            self.assertTrue(sd_power_modes_supported("sd_1.5_square_lcm", weights, devices + ["GNA"], 4000))
+            self.assertFalse(sd_power_modes_supported("sdxl_turbo_square", weights, devices, "3720"))
+            self.assertFalse(sd_power_modes_supported("sdxl_turbo_square", weights, ["CPU", "GPU"], "4000"))
+            self.assertFalse(sd_power_modes_supported("sdxl_turbo_square", weights, ["CPU", "NPU"], "4000"))
+            self.assertTrue(sd_power_modes_supported("sd_1.5_square_int8", weights, devices, "3720"))
+            self.assertFalse(sd_power_modes_supported("sd_1.5_square", weights, ["CPU", "GPU"], "4000"))
 
     def test_validate_model_param(self):
         ok, params = validate_action("generate_image", {"prompt": "car", "model": "sdxl_turbo_square"})

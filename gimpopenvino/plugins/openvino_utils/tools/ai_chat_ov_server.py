@@ -37,6 +37,7 @@ from chat_actions_schema import (
     fill_defaults,
     infer_power_mode,
     infer_guidance,
+    infer_height,
     infer_num_images,
     infer_scale,
     requested_scale,
@@ -45,11 +46,13 @@ from chat_actions_schema import (
     infer_seg_model,
     infer_sr_model,
     infer_steps,
+    infer_width,
     installed_models_context,
     is_capability_question,
     is_help_question,
     mentions_power_topic,
     POWER_MODES,
+    refresh_local_sd_models,
     refers_to_existing_image,
     unsupported_setting_notes,
     user_prompt,
@@ -63,6 +66,8 @@ USER_SETTING_EXTRACTORS = (
     ("guidance", infer_guidance),
     ("seed", infer_seed),
     ("num_images", infer_num_images),
+    ("width", infer_width),
+    ("height", infer_height),
     ("scale", infer_scale),
     ("sr_model", infer_sr_model),
     ("seg_model", infer_seg_model),
@@ -70,6 +75,7 @@ USER_SETTING_EXTRACTORS = (
 
 
 def stated_settings(text):
+    refresh_local_sd_models(os.environ.get("GIMP_OV_WEIGHT_PATH", ""))
     return {key: value for key, extract in USER_SETTING_EXTRACTORS if (value := extract(text)) is not None}
 
 
@@ -154,6 +160,7 @@ def resolve_conflict(result, text, retry=None):
 def attach_notes(result, text):
     if result.get("type") == "action":
         if result.get("action") == "generate_image":
+            refresh_local_sd_models(os.environ.get("GIMP_OV_WEIGHT_PATH", ""))
             own = user_prompt(text)
             if own:
                 result.setdefault("params", {})["prompt"] = own  # never paraphrase what the user wrote
