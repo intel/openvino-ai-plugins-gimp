@@ -48,9 +48,13 @@ from chat_actions_schema import (
     infer_steps,
     infer_width,
     installed_models_context,
+    INTENT_SYSTEM_PROMPT,
     is_capability_question,
+    is_command_intent,
     is_help_question,
+    is_polite_request,
     mentions_power_topic,
+    names_source_image,
     POWER_MODES,
     refresh_local_sd_models,
     refers_to_existing_image,
@@ -123,7 +127,20 @@ def without_missing_source(result, text):
     return dict(result, action="generate_image", params=fill_defaults("generate_image", params))
 
 
+def with_source_image(result, text):
+    """Asking to restyle 'this photo' is img2img on the user's image, not a new text-to-image render."""
+    if result.get("action") != "generate_image" or not names_source_image(text):
+        return result
+    allowed = ACTIONS["img2img"]["params"]
+    params = {k: v for k, v in (result.get("params") or {}).items() if k in allowed}
+    return dict(result, action="img2img", params=fill_defaults("img2img", params))
+
+
 def resolve_conflict(result, text, retry=None):
+    return with_source_image(_resolve_conflict(result, text, retry), text)
+
+
+def _resolve_conflict(result, text, retry=None):
     """Fix an action that contradicts the user's words (e.g. 'generate a car' proposed as super resolution)."""
     if is_capability_question(text):
         return {"type": "reply", "text": HELP_TEXT}
@@ -253,7 +270,11 @@ def parse_model_text(text):
         return {"type": "action", "action": action, "params": fill_defaults(action, params)}
 
     if "reply" in parsed:
-        return {"type": "reply", "text": str(parsed["reply"])}
+        reply = str(parsed["reply"])
+        nested = extract_json_object(reply)
+        if nested is not None and nested.get("action") in ACTIONS and reply.lstrip().startswith("{"):
+            return parse_model_text(reply)  # the model put its action inside the reply text
+        return {"type": "reply", "text": reply}
 
     return {"type": "reply", "text": text.strip()}
 
@@ -263,12 +284,11 @@ class LocalBackend:
         import openvino_genai as ov_genai
 
         log.info(f"Loading local chat LLM from {model_dir} on {device}...")
+        self.model_dir, self.device = model_dir, device
         self.pipe = ov_genai.LLMPipeline(model_dir, device)
         self.sticky = {}
 
-        self.plain_config = self.pipe.get_generation_config()
-        self.plain_config.max_new_tokens = 512
-        self.plain_config.do_sample = False
+        self.plain_config = self._make_plain_config()
         self.config = self.plain_config
         self.structured = False
         try:
@@ -278,13 +298,35 @@ class LocalBackend:
             structured_config.structured_output_config = ov_genai.StructuredOutputConfig(
                 json_schema=build_local_json_schema()
             )
+            # Some tokenizers (e.g. Phi-3.5) only fail when the grammar is applied, so try it once here.
+            structured_config.max_new_tokens = 1
+            self.pipe.generate("{", structured_config)
+            structured_config.max_new_tokens = 512
             self.config = structured_config
             self.structured = True
         except Exception:
             log.warning("Structured output unavailable; using prompt-only JSON.\n" + traceback.format_exc())
+            self._reload_pipeline()
 
         self._start_chat()
         log.info(f"Local chat LLM ready (structured output: {self.structured}).")
+
+    def _make_plain_config(self):
+        config = self.pipe.get_generation_config()
+        config.max_new_tokens = 512
+        config.do_sample = False
+        # Without a grammar nothing ends the answer, and models keep repeating JSON lines until the token limit.
+        config.stop_strings = {"}\n{"}  # the start of a second object; the first is complete by then
+        config.include_stop_str_in_output = True
+        return config
+
+    def _reload_pipeline(self):
+        # A failed grammar attempt leaves the pipeline unable to generate at all, even without a grammar.
+        import openvino_genai as ov_genai
+
+        self.pipe = ov_genai.LLMPipeline(self.model_dir, self.device)
+        self.plain_config = self._make_plain_config()
+        self.config = self.plain_config
 
     def _start_chat(self):
         self.turns = 0
@@ -300,10 +342,33 @@ class LocalBackend:
             log.warning("Structured generation failed; falling back to prompt-only JSON.\n" + traceback.format_exc())
             self.structured = False
             self.config = self.plain_config
-            self._restart()
+            self._reload_pipeline()
+            self._start_chat()
             return str(self.pipe.generate(text, self.config))
 
+    def _is_command(self, text):
+        # Models without a grammar read any mention of a task as an order, so ask for the intent alone first.
+        # Runs in its own chat session, so the conversation restarts afterwards.
+        config = self.pipe.get_generation_config()
+        config.max_new_tokens = 4
+        config.do_sample = False
+        try:
+            self.pipe.finish_chat()
+        except Exception:
+            pass
+        self.pipe.start_chat(INTENT_SYSTEM_PROMPT)
+        try:
+            return is_command_intent(self.pipe.generate(text, config))
+        except Exception:
+            log.warning("Intent step failed; treating the message as a command.\n" + traceback.format_exc())
+            return True
+        finally:
+            self.pipe.finish_chat()
+            self._start_chat()
+
     def chat(self, text):
+        if not self.structured and not is_polite_request(text) and not self._is_command(text):
+            return self._answer_question(text)
         if self.turns >= MAX_LOCAL_TURNS:
             self._restart()
         raw = self._generate(text)
@@ -314,6 +379,13 @@ class LocalBackend:
             if extract_json_object(retry_raw) is not None:
                 raw = retry_raw
         return self._apply_user_settings(parse_model_text(raw), text)
+
+    def _answer_question(self, text):
+        hint = "\n(This is a question, not a task. Answer it with a reply and do not choose an action.)"
+        result = self._retry(text + hint)
+        if result.get("type") != "reply":
+            result = {"type": "reply", "text": HELP_TEXT if is_help_question(text) else CLARIFY_TEXT}
+        return self._apply_user_settings(result, text)
 
     def _retry(self, hinted_text):
         self.turns += 1
