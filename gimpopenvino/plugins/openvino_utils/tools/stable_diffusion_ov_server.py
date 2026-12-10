@@ -24,6 +24,8 @@ sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..",
 
 from gimpopenvino.plugins.openvino_utils.tools.tools_utils import get_weight_path, SDOptionCache,config_path_dir
 
+from tools_utils import config_path_dir as fastsd_config_path_dir
+
 from diffusers.schedulers import DDIMScheduler, LMSDiscreteScheduler, LCMScheduler, EulerDiscreteScheduler
 from models_ov.stable_diffusion_engine import StableDiffusionEngineAdvanced, StableDiffusionEngine, LatentConsistencyEngine, StableDiffusionEngineReferenceOnly
 from models_ov.stable_diffusion_engine_inpainting import StableDiffusionEngineInpainting
@@ -56,7 +58,7 @@ HOST = "127.0.0.1"  # Standard loopback interface address (localhost)
 PORT = 65432  # Port to listen on (non-privileged ports are > 1023)
 
 log.basicConfig(format='[ %(levelname)s ] %(message)s', level=log.DEBUG, stream=sys.stdout)
-fast_sd_models_config = ModelConfig(os.path.join(config_path_dir, "fastsd_models.json")).load()
+fast_sd_models_config = ModelConfig(os.path.join(fastsd_config_path_dir, "fastsd_models.json")).load()
 fast_sd_models = fast_sd_models_config.get("models", [])
 fast_sd_models_up = [model.lower() for model in fast_sd_models]
 fast_sd_models_map = {model.lower(): model for model in fast_sd_models}
