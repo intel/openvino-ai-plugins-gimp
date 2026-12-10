@@ -5,7 +5,7 @@
 # coding: utf-8
 """
 Natural-language chat panel that drives the other OpenVINO-AI-Plugins
-(Stable Diffusion, Super Resolution, Semantic Segmentation) from plain
+(Stable Diffusion, Super Resolution, Image Segmentation) from plain
 English requests, using either a local OpenVINO GenAI LLM or Claude.
 """
 

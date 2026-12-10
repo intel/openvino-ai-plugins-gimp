@@ -19,6 +19,7 @@ sys.path.insert(
 import ai_chat_ov_server as server  # noqa: E402
 from chat_actions_schema import (  # noqa: E402
     MAX_PROMPT_CHARS,
+    MAX_USER_PROMPT_CHARS,
     build_claude_tools,
     build_local_json_schema,
     build_system_prompt,
@@ -584,40 +585,156 @@ class SdSettingsTests(unittest.TestCase):
 
 
 class SegmentationModelTests(unittest.TestCase):
+    def test_long_user_prompt_fails_validation_not_silently(self):
+        text = "generate " + "a very detailed cat on a sofa, " * 40
+        backend = server.attach_notes({"type": "action", "action": "generate_image", "params": {"prompt": "cat"}}, text)
+        self.assertGreater(len(backend["params"]["prompt"]), MAX_PROMPT_CHARS)
+        self.assertTrue(validate_action("generate_image", backend["params"])[0])
+        huge = server.attach_notes(
+            {"type": "action", "action": "generate_image", "params": {"prompt": "cat"}}, "generate " + "a cat, " * 2000
+        )
+        valid, error = validate_action("generate_image", huge["params"])
+        self.assertFalse(valid)
+        self.assertIn("'prompt' is longer than", error)
+
     def test_selection_and_confirmation(self):
+        from chat_actions_schema import SEG_MODELS, describe_action
+
+        backend = server.LocalBackend.__new__(server.LocalBackend)
+        backend.sticky = {}
+        cases = (
+            ("segment this image", None),
+            ("segment this with slimsam", "slimsam-77"),
+            ("segment this image", "slimsam-77"),
+            ("segment using SAM 2.1 Hiera Small", "sam2.1-hiera-small"),
+            ("segment with sam2.1-hiera-base-plus", "sam2.1-hiera-base-plus"),
+            ("segment this with sam vit huge", "sam-vit-huge"),
+            ("segment with SAM ViT-Base", "sam-vit-base"),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text, expected=expected):
+                proposal = {"type": "action", "action": "segment", "params": {}}
+                result = backend._apply_user_settings(proposal, text)
+                valid, params = validate_action("segment", result["params"])
+                self.assertTrue(valid)
+                self.assertEqual(params.get("seg_model"), expected)
+                if expected:
+                    self.assertIn(SEG_MODELS[expected]["name"], describe_action("segment", params))
+        self.assertFalse(validate_action("segment", {"seg_model": "deeplabv3"})[0])
+        self.assertFalse(validate_action("segment", {"output": "mask"})[0])
+
+    def test_cutout_output(self):
         from chat_actions_schema import describe_action
 
         backend = server.LocalBackend.__new__(server.LocalBackend)
         backend.sticky = {}
-        for text, expected in (
-            ("segment this image", "deeplabv3"),
-            ("segment this with semantic-segmentation-adas-0001", "sseg-adas-0001"),
-            ("segment this image", "sseg-adas-0001"),
-            ("segment using DeepLab v3", "deeplabv3"),
+        for text, output in (
+            ("segment the dog as a cutout", "layer"),
+            ("segment this and put it on a new layer", "layer"),
+            ("segment this image", None),
         ):
-            with self.subTest(text=text, expected=expected):
-                proposal = {"type": "action", "action": "segment", "params": {"seg_model": "sseg-adas-0001"}}
-                result = backend._apply_user_settings(proposal, text)
+            with self.subTest(text=text):
+                result = backend._apply_user_settings({"type": "action", "action": "segment", "params": {}}, text)
+                self.assertEqual(result["params"].get("output"), output)
                 valid, params = validate_action("segment", result["params"])
                 self.assertTrue(valid)
-                self.assertEqual(params["seg_model"], expected)
-                self.assertIn(expected, describe_action("segment", params))
-        self.assertFalse(validate_action("segment", {"seg_model": "unknown"})[0])
+                self.assertEqual("cutout layer" in describe_action("segment", params), output == "layer")
 
-    def test_installed_models_require_both_weight_files(self):
+    def test_installed_models_require_all_weight_files(self):
         from pathlib import Path
-        from chat_actions_schema import installed_seg_models
+        from chat_actions_schema import default_seg_model, installed_seg_models
 
         with tempfile.TemporaryDirectory() as weights:
-            directory = Path(weights) / "semseg-ov"
-            directory.mkdir()
-            (directory / "deeplabv3.xml").touch()
-            (directory / "deeplabv3.bin").touch()
-            (directory / "semantic-segmentation-adas-0001.xml").touch()
-            self.assertEqual(installed_seg_models(weights), ["deeplabv3"])
-            (directory / "semantic-segmentation-adas-0001.bin").touch()
-            self.assertEqual(installed_seg_models(weights), ["deeplabv3", "sseg-adas-0001"])
-            self.assertIn("Semantic Segmentation: deeplabv3, sseg-adas-0001", installed_models_context(weights))
+            self.assertIn("Image Segmentation: none", installed_models_context(weights))
+            directory = Path(weights) / "sam-ov" / "sam2.1-hiera-small"
+            directory.mkdir(parents=True)
+            for name in ("encoder.xml", "encoder.bin", "decoder.xml"):
+                (directory / name).touch()
+            self.assertEqual(installed_seg_models(weights), [])
+            (directory / "decoder.bin").touch()
+            self.assertEqual(installed_seg_models(weights), ["sam2.1-hiera-small"])
+            self.assertEqual(default_seg_model(["sam2.1-hiera-small"]), "sam2.1-hiera-small")
+            self.assertIn("Image Segmentation: sam2.1-hiera-small. Default: sam2.1-hiera-small", installed_models_context(weights))
+            fast = Path(weights) / "sam-ov" / "slimsam-77"
+            fast.mkdir()
+            for name in ("encoder.xml", "encoder.bin", "decoder.xml", "decoder.bin"):
+                (fast / name).touch()
+            self.assertEqual(default_seg_model(installed_seg_models(weights)), "slimsam-77")
+        self.assertIsNone(default_seg_model([]))
+
+    def test_model_questions_list_every_model(self):
+        from chat_actions_schema import (
+            SEG_MODELS, format_segmentation_models, is_models_question, is_segmentation_models_question,
+        )
+        from pathlib import Path
+
+        for text in (
+            "what models are available to download for image segmentation?",
+            "Which segmentation models do I have?",
+            "list the SAM models",
+            "what models are there for segmenting images",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(is_segmentation_models_question(text), text)
+        for text in (
+            "segment this image",
+            "segment this with the sam vit huge model",
+            "what is segmentation?",
+            "which sd models do i have",
+            "what models are there for upscale",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(is_segmentation_models_question(text), text)
+        self.assertFalse(is_models_question("what models are available to download for image segmentation?"))
+
+        with tempfile.TemporaryDirectory() as weights:
+            reply = format_segmentation_models(weights)
+            for details in SEG_MODELS.values():
+                self.assertIn(details["name"], reply)
+            self.assertEqual(reply.count("not installed"), len(SEG_MODELS))
+            self.assertIn("SlimSAM-77 (fast): 37 MB download, not installed", reply)
+            self.assertIn("SAM ViT-Huge: 2.4 GB download", reply)
+            directory = Path(weights) / "sam-ov" / "slimsam-77"
+            directory.mkdir(parents=True)
+            for name in ("encoder.xml", "encoder.bin", "decoder.xml", "decoder.bin"):
+                (directory / name).touch()
+            reply = format_segmentation_models(weights)
+            self.assertIn("SlimSAM-77 (fast): 37 MB download, installed, default", reply)
+            self.assertEqual(reply.count("not installed"), len(SEG_MODELS) - 1)
+            context = installed_models_context(weights)
+            self.assertIn("Available to download there: sam-vit-base", context)
+            self.assertNotIn("download there: slimsam-77", context)
+
+    def test_catalog_changes_are_picked_up(self):
+        from unittest import mock
+        import chat_actions_schema as schema
+        from pathlib import Path
+
+        new = {"sam-3-hiera-tiny": {"name": "SAM 3 Hiera-Tiny (new)", "repo": "x/y", "arch": "sam2", "download_mb": 100}}
+        with mock.patch.dict(schema.SEG_MODELS, new), tempfile.TemporaryDirectory() as weights:
+            self.assertEqual(schema.infer_seg_model("segment this with SAM 3 Hiera Tiny"), "sam-3-hiera-tiny")
+            self.assertEqual(schema.infer_seg_model("segment with sam-3-hiera-tiny"), "sam-3-hiera-tiny")
+            self.assertEqual(schema.infer_seg_model("segment with sam 2.1 hiera tiny"), "sam2.1-hiera-tiny")
+            self.assertIn("SAM 3 Hiera-Tiny (new): 100 MB download, not installed", schema.format_segmentation_models(weights))
+            directory = Path(weights) / "sam-ov" / "sam-3-hiera-tiny"
+            directory.mkdir(parents=True)
+            for name in ("encoder.xml", "encoder.bin", "decoder.xml", "decoder.bin"):
+                (directory / name).touch()
+            self.assertEqual(schema.installed_seg_models(weights), ["sam-3-hiera-tiny"])
+        self.assertNotIn("sam-3-hiera-tiny", schema.SEG_MODELS)
+
+    def test_prompts_from_selection_and_paths(self):
+        from chat_actions_schema import sam_prompts
+
+        # One stroke with two anchors, each a (handle, anchor, handle) triple of x, y pairs.
+        stroke = [0, 0, 10, 20, 0, 0, 0, 0, 30, 40, 0, 0]
+        self.assertEqual(sam_prompts(None, (100, 80), []), ([], [], None))
+        self.assertEqual(sam_prompts((0, 0, 100, 80), (100, 80), [])[2], None)
+        self.assertEqual(sam_prompts((10, 20, 60, 50), (100, 80), [])[2], [10, 20, 59, 49])
+        points, labels, box = sam_prompts(None, (100, 80), [("keep", [stroke]), ("-exclude", [stroke])])
+        self.assertEqual(points, [[10, 20], [30, 40], [10, 20], [30, 40]])
+        self.assertEqual(labels, [1, 1, 0, 0])
+        self.assertIsNone(box)
 
 
 class ModelSelectionTests(unittest.TestCase):
@@ -772,7 +889,8 @@ class ValidateActionTests(unittest.TestCase):
         self.assertFalse(validate_action("generate_image", {})[0])
 
     def test_rejects_long_prompt(self):
-        self.assertFalse(validate_action("generate_image", {"prompt": "a" * (MAX_PROMPT_CHARS + 1)})[0])
+        self.assertTrue(validate_action("generate_image", {"prompt": "a" * (MAX_PROMPT_CHARS + 1)})[0])
+        self.assertFalse(validate_action("generate_image", {"prompt": "a" * (MAX_USER_PROMPT_CHARS + 1)})[0])
 
     def test_rejects_unknown_action(self):
         self.assertFalse(validate_action("rm_rf", {})[0])
@@ -844,6 +962,7 @@ class ParseModelTextTests(unittest.TestCase):
         self.assertTrue(is_command_intent(" COMMAND"))
         for raw in ("QUESTION", "", "maybe", "I think so"):
             self.assertFalse(is_command_intent(raw), raw)
+
     def test_action(self):
         result = server.parse_model_text('{"action": "segment", "params": {}}')
         self.assertEqual(result["type"], "action")

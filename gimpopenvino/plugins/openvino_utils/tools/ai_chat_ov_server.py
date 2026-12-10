@@ -44,6 +44,7 @@ from chat_actions_schema import (
     infer_sd_model,
     infer_seed,
     infer_seg_model,
+    infer_seg_output,
     infer_sr_model,
     infer_steps,
     infer_width,
@@ -75,6 +76,7 @@ USER_SETTING_EXTRACTORS = (
     ("scale", infer_scale),
     ("sr_model", infer_sr_model),
     ("seg_model", infer_seg_model),
+    ("output", infer_seg_output),
 )
 
 

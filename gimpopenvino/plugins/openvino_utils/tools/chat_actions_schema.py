@@ -22,7 +22,9 @@ except ImportError:
     import genai_models  # chat server and tests
 
 POWER_MODES = ["best performance", "balanced", "best power efficiency"]
+# Bounds what the local model may write in one field; the user's own prompt is only held to the larger limit.
 MAX_PROMPT_CHARS = 1000
+MAX_USER_PROMPT_CHARS = 10000
 
 # How users name the text-to-image models in the GenAI catalog (genai_models.json) that chat can drive.
 # Name, path and defaults come from the catalog. "aliases" are checked in table order, so more specific
@@ -246,19 +248,48 @@ _MODEL_PARAM = {
 }
 
 CHAT_SR_MODEL = "sr_1033"
-CHAT_SEG_MODEL = "deeplabv3"
-_SEG_MODEL_FILES = {
-    CHAT_SEG_MODEL: "deeplabv3",
-    "sseg-adas-0001": "semantic-segmentation-adas-0001",
+# The Image Segmentation plugin's catalog; it is shared with the plugin, which downloads and converts the models.
+CHAT_SEG_MODEL = "slimsam-77"
+SEG_MODELS = json.loads(Path(__file__).with_name("sam_models.json").read_text())
+_SEG_MODEL_FILES = ("encoder.xml", "encoder.bin", "decoder.xml", "decoder.bin")
+_SEG_MODEL_ALIASES = {
+    "slimsam-77": r"\bslim[\s_-]*sam",
+    "sam-vit-base": r"\bsam[\s_-]*(?:vit[\s_-]*)?base\b|\bvit[\s_-]*base\b",
+    "sam-vit-large": r"\bsam[\s_-]*(?:vit[\s_-]*)?large\b|\bvit[\s_-]*large\b",
+    "sam-vit-huge": r"\bsam[\s_-]*(?:vit[\s_-]*)?huge\b|\bvit[\s_-]*huge\b",
+    "sam2.1-hiera-tiny": r"\bsam[\s_-]*2(?:\.1)?[\s_-]*(?:hiera[\s_-]*)?tiny\b|\bhiera[\s_-]*tiny\b",
+    "sam2.1-hiera-small": r"\bsam[\s_-]*2(?:\.1)?[\s_-]*(?:hiera[\s_-]*)?small\b|\bhiera[\s_-]*small\b",
+    "sam2.1-hiera-base-plus": (
+        r"\bsam[\s_-]*2(?:\.1)?[\s_-]*(?:hiera[\s_-]*)?base[\s_-]*(?:\+|plus)|\bhiera[\s_-]*base[\s_-]*(?:\+|plus)"
+    ),
+    "sam2.1-hiera-large": r"\bsam[\s_-]*2(?:\.1)?[\s_-]*(?:hiera[\s_-]*)?large\b|\bhiera[\s_-]*large\b",
 }
 
 
+def _seg_alias(model, details):
+    """Hand-written wording for a known model; any other catalog model matches its display name."""
+    if model in _SEG_MODEL_ALIASES:
+        return _SEG_MODEL_ALIASES[model]
+    words = re.findall(r"[a-z0-9.+]+", re.sub(r"\(.*?\)", "", details.get("name", model).lower()))
+    return r"\b" + r"[\s_-]*".join(re.escape(word) for word in words) + r"(?![a-z0-9+])"
+
+
 def infer_seg_model(text):
+    """Segmentation model the user explicitly named, or None. The most specific (longest) wording wins."""
     lowered = (text or "").lower()
-    if re.search(r"\b(?:sseg-adas-0001|semantic-segmentation-adas-0001)\b", lowered):
-        return "sseg-adas-0001"
-    if re.search(r"\bdeeplab[\s_-]*v3\b", lowered):
-        return CHAT_SEG_MODEL
+    best, best_length = None, 0
+    for model, details in SEG_MODELS.items():
+        for pattern in (re.escape(model), _seg_alias(model, details)):
+            found = re.search(pattern, lowered)
+            if found and len(found.group()) > best_length:
+                best, best_length = model, len(found.group())
+    return best
+
+
+def infer_seg_output(text):
+    """'layer' when the user asks for the object as a cutout layer; otherwise None (the selection)."""
+    if re.search(r"\bcut[\s-]*out\b|\b(?:as|on|into|to)\s+(?:a\s+|its\s+own\s+)?(?:new\s+)?layer\b", (text or "").lower()):
+        return "layer"
     return None
 # sr_1032 is not offered: superresolution_ov.py runs the 1033 weights for it.
 CHAT_SR_MODELS = (CHAT_SR_MODEL, "esrgan")
@@ -461,16 +492,21 @@ ACTIONS = {
     },
     "segment": {
         "description": (
-            "Run semantic segmentation on the currently active layer and "
-            "overlay the detected regions."
+            "Segment the target image with Segment Anything. It uses the current selection or selected "
+            "paths to pick the object when there are any, and otherwise segments every object."
         ),
         "params": {
             "seg_model": {
                 "type": "string",
                 "required": False,
-                "default": CHAT_SEG_MODEL,
-                "enum": list(_SEG_MODEL_FILES),
-                "description": "Only set if the user names a semantic segmentation model.",
+                "enum": list(SEG_MODELS),
+                "description": "Only set if the user names a segmentation model.",
+            },
+            "output": {
+                "type": "string",
+                "required": False,
+                "enum": ["selection", "layer"],
+                "description": "Only set to 'layer' if the user wants the selected object as a cutout layer.",
             },
             "object_hint": {
                 "type": "string",
@@ -705,6 +741,21 @@ def is_super_resolution_models_question(text):
     )
 
 
+_SEG_MODEL_TOPIC = r"\bsegment(?:ation|ing|s)?\b|\bsam\b"
+
+
+def is_segmentation_models_question(text):
+    """'What segmentation models can I download?' - answered from the catalog, never by the LLM."""
+    lowered = (text or "").lower()
+    without_topic, topics = re.subn(_SEG_MODEL_TOPIC, "", lowered)
+    return (
+        topics > 0
+        and bool(re.search(_MODEL_INVENTORY_LEAD, lowered))
+        and bool(re.search(_MODELS_WORD, lowered))
+        and not any(re.search(pattern, without_topic) for pattern in _ACTION_WORDS.values())
+    )
+
+
 def installed_sr_models(weight_path):
     directory = os.path.join(weight_path, "superresolution-ov")
     return [
@@ -725,11 +776,35 @@ def _sr_choice_text(installed):
 
 
 def installed_seg_models(weight_path):
-    directory = os.path.join(weight_path, "semseg-ov")
     return [
-        model for model, stem in _SEG_MODEL_FILES.items()
-        if all(os.path.isfile(os.path.join(directory, stem + ext)) for ext in (".xml", ".bin"))
+        model for model in SEG_MODELS
+        if all(os.path.isfile(os.path.join(weight_path, "sam-ov", model, name)) for name in _SEG_MODEL_FILES)
     ]
+
+
+def default_seg_model(installed):
+    return CHAT_SEG_MODEL if CHAT_SEG_MODEL in installed else (installed[0] if installed else None)
+
+
+def sam_prompts(selection_bounds, image_size, paths):
+    """
+    SAM prompts (points, labels, box) from the selection's (x1, y1, x2, y2) bounds, or None when nothing is
+    selected, and from the selected paths as (name, [stroke control points]). Anchors of a path named '-...'
+    mark what to leave out.
+    """
+    box = None
+    if selection_bounds and tuple(selection_bounds) != (0, 0, *image_size):
+        x1, y1, x2, y2 = selection_bounds
+        box = [x1, y1, x2 - 1, y2 - 1]
+    points, labels = [], []
+    for name, strokes in paths:
+        label = 0 if name.startswith("-") else 1
+        for control_points in strokes:
+            # Bezier control points come in (handle, anchor, handle) triples of x, y pairs.
+            for i in range(2, len(control_points) - 1, 6):
+                points.append([control_points[i], control_points[i + 1]])
+                labels.append(label)
+    return points, labels, box
 
 
 def installed_models_context(weight_path):
@@ -739,13 +814,39 @@ def installed_models_context(weight_path):
     sd = ", ".join(sd_model_name(m) for m in installed_sd_models(weight_path)) or "none"
     installed_sr = installed_sr_models(weight_path)
     sr = ", ".join(installed_sr) or "none"
+    installed_seg = installed_seg_models(weight_path)
+    downloadable = ", ".join(m for m in SEG_MODELS if m not in installed_seg)
+    if installed_seg:
+        seg = (
+            f"{', '.join(installed_seg)}. Default: {default_seg_model(installed_seg)}. "
+            "To choose another installed model, name it in a segmentation request."
+        )
+    else:
+        seg = "none. Install one with the Model button in Layer > OpenVINO-AI-Plugins > Image Segmentation."
+    if downloadable:
+        seg += f" Available to download there: {downloadable}."
     return (
         "Models installed on this computer (answer questions about installed models from this list only):\n"
         f"- Stable Diffusion: {sd}\n"
         f"- Super Resolution: {sr}. {_sr_choice_text(installed_sr)}\n"
-        f"- Semantic Segmentation: {', '.join(installed_seg_models(weight_path)) or 'none'}. "
-        f"Default: {CHAT_SEG_MODEL}. To choose another installed model, name it in a segmentation request."
+        f"- Image Segmentation: {seg}"
     )
+
+
+def format_segmentation_models(weight_path):
+    installed = installed_seg_models(weight_path)
+    default = default_seg_model(installed)
+    lines = ["Image Segmentation models (Segment Anything):"]
+    for model, details in SEG_MODELS.items():
+        mb = details.get("download_mb", 0)
+        size = f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{mb} MB"
+        status = "installed" + (", default" if model == default else "") if model in installed else "not installed"
+        lines.append(f"- {details['name']}: {size} download, {status}")
+    lines.append(
+        "Install or remove models with the Model button in Layer > OpenVINO-AI-Plugins > Image Segmentation. "
+        "Name an installed model in a request to use it, e.g. 'segment this with SAM 2.1 Hiera-Small'."
+    )
+    return "\n".join(lines)
 
 
 def format_super_resolution_models(weight_path):
@@ -973,8 +1074,8 @@ def validate_action(action_name, params):
             if not isinstance(value, str):
                 return False, f"'{pname}' must be a string."
             value = value.strip()
-            if len(value) > MAX_PROMPT_CHARS:
-                return False, f"'{pname}' is longer than {MAX_PROMPT_CHARS} characters."
+            if len(value) > MAX_USER_PROMPT_CHARS:
+                return False, f"'{pname}' is longer than {MAX_USER_PROMPT_CHARS} characters."
             if "enum" in pspec:
                 value = value.lower()
         elif ptype == "integer":
@@ -1005,7 +1106,11 @@ def describe_action(action_name, params):
     elif action_name == "super_resolution":
         text = f"Super resolution x{params.get('scale')} with {params.get('sr_model', CHAT_SR_MODEL)}"
     elif action_name == "segment":
-        text = f"Semantic segmentation with {params.get('seg_model', CHAT_SEG_MODEL)}"
+        model = params.get("seg_model")
+        text = "Segment the image" + (f" with {SEG_MODELS[model]['name']}" if model in SEG_MODELS else "")
+        text += " (the selection or selected paths if there are any, otherwise everything)"
+        if params.get("output") == "layer":
+            text += " as a cutout layer"
     else:
         text = action_name
     if params.get("negative_prompt"):

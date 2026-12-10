@@ -32,8 +32,10 @@ from tools.llm_model_manager import LLM_PRESETS, get_installed_llms
 from tools.chat_actions_schema import (
     describe_action,
     installed_sd_models,
+    format_segmentation_models,
     format_super_resolution_models,
     is_models_question,
+    is_segmentation_models_question,
     is_super_resolution_models_question,
     names_model_exactly,
     refresh_local_sd_models,
@@ -530,7 +532,8 @@ class AIChatWindow(Gtk.Window):
         if not text or self.busy:
             return
         sr_models = is_super_resolution_models_question(text)
-        answer_here = sr_models or is_models_question(text)
+        seg_models = is_segmentation_models_question(text)
+        answer_here = sr_models or seg_models or is_models_question(text)
         if not answer_here and not self.backend_ready:
             self._log("system", "No chat backend is running yet. Configure one in Settings.")
             return
@@ -544,6 +547,9 @@ class AIChatWindow(Gtk.Window):
         self._last_user_text = text
         if sr_models:
             self._log("assistant", format_super_resolution_models(self.config_path_output["weight_path"]))
+            return
+        if seg_models:
+            self._log("assistant", format_segmentation_models(self.config_path_output["weight_path"]))
             return
         if answer_here:
             # Answered from the installed-model list; a small local LLM gets this wrong.
@@ -572,6 +578,10 @@ class AIChatWindow(Gtk.Window):
             refresh_local_sd_models(self.config_path_output["weight_path"])
             ok, cleaned = validate_action(action, result.get("params") or {})
             if not ok:
+                if "'prompt'" in cleaned and "longer than" in cleaned:
+                    self._log("error", f"Your prompt is too long: {cleaned} Shorten it and try again.")
+                    self._report_action_result(f"Invalid action parameters: {cleaned}", True)
+                    return False
                 hint = " Tell me what to draw, e.g. 'generate a green car'." if "'prompt'" in cleaned else ""
                 self._log("error", f"The assistant proposed an invalid action: {cleaned}{hint}")
                 self._report_action_result(f"Invalid action parameters: {cleaned}", True)

@@ -13,7 +13,7 @@ plug-in's main thread:
 
 Inference reuses the existing backends unchanged: stable_diffusion_ov_server.py
 over its socket protocol (port 65432, handshake 65433) and the
-superresolution_ov.py / semseg_ov.py scripts with their
+superresolution_ov.py / sam_ov.py scripts with their
 gimp_openvino_run.json + cache.png contract.
 """
 import json
@@ -29,6 +29,7 @@ from gi.repository import Gimp, Gio
 
 from plugin_utils import save_image
 from tools.chat_actions_schema import (
+    default_seg_model,
     fit_sd_size,
     format_installed_models,
     installed_sd_models,
@@ -36,6 +37,7 @@ from tools.chat_actions_schema import (
     installed_sr_models,
     refresh_local_sd_models,
     resolve_sd_model,
+    sam_prompts,
     sd_default_settings,
     sd_ignores_negative_prompt,
     sd_max_guidance,
@@ -136,6 +138,34 @@ def _add_png_as_layer(image, path, layer_name, opacity=None):
         image.undo_group_end()
     loaded.delete()
     Gimp.displays_flush()
+
+
+def _select_from_png(image, path, layer_name):
+    """Replace the selection with the PNG's opaque area and keep it as a hidden channel."""
+    loaded, layer = _load_png(path)
+    image.undo_group_start()
+    try:
+        copy = Gimp.Layer.new_from_drawable(layer, image)
+        image.insert_layer(copy, None, -1)
+        image.select_item(Gimp.ChannelOps.REPLACE, copy)
+        image.remove_layer(copy)
+        channel = Gimp.Selection.save(image)
+        channel.set_name(layer_name)
+        channel.set_visible(False)
+    finally:
+        image.undo_group_end()
+    loaded.delete()
+    Gimp.displays_flush()
+
+
+def _selection_prompts(image):
+    _ok, non_empty, x1, y1, x2, y2 = Gimp.Selection.bounds(image)
+    paths = [
+        (path.get_name(), [path.stroke_get_points(stroke)[1] for stroke in path.get_strokes()])
+        for path in image.get_selected_paths() or []
+    ]
+    bounds = (x1, y1, x2, y2) if non_empty else None
+    return sam_prompts(bounds, (image.get_width(), image.get_height()), paths)
 
 
 # ---------------------------------------------------------------- Stable Diffusion
@@ -439,7 +469,7 @@ class _SDJob:
         _remove_files(self.ctx, ("sd_cache", "chat_init_image", SD_RESULT_PREFIX))
 
 
-# ---------------------------------------------------------------- SuperRes / SemSeg
+# ---------------------------------------------------------------- SuperRes / Segmentation
 
 class _ScriptJob:
     """Runs one of the existing tools/*.py scripts via the gimp_openvino_run.json + cache.png contract."""
@@ -472,9 +502,10 @@ class _ScriptJob:
     def finish(self):
         try:
             with open(self.ctx.path("gimp_openvino_run.json"), "r") as f:
-                status = json.load(f).get("inference_status")
-            if status != "success":
-                raise ActionError(f"{self.what.capitalize()} failed. See error_log.txt in the GIMP-OpenVINO folder.")
+                result = json.load(f)
+            if result.get("inference_status") != "success":
+                detail = result.get("error") or "See error_log.txt in the GIMP-OpenVINO folder."
+                raise ActionError(f"{self.what.capitalize()} failed. {detail}")
             return self.load_result(self.ctx.path("cache.png"))
         finally:
             _remove_files(self.ctx, ("cache",))
@@ -511,29 +542,46 @@ class _SuperResolutionJob(_ScriptJob):
 
 
 class _SegmentJob(_ScriptJob):
-    script = "semseg_ov.py"
-    what = "semantic segmentation"
+    script = "sam_ov.py"
+    what = "image segmentation"
+    layer_name = "Image Segmentation"
 
     def prepare(self):
         installed = installed_seg_models(self.ctx.config_path_output["weight_path"])
-        if self.params["seg_model"] not in installed:
-            have = ", ".join(installed) or "none"
-            raise ActionError(f"{self.params['seg_model']} isn't installed. Installed segmentation models: {have}.")
+        if not installed:
+            raise ActionError(
+                "No image segmentation model is installed. Open Layer > OpenVINO-AI-Plugins > "
+                "Image Segmentation and click Model to install one."
+            )
+        self.model = self.params.get("seg_model") or default_seg_model(installed)
+        if self.model not in installed:
+            raise ActionError(f"{self.model} isn't installed. Installed segmentation models: {', '.join(installed)}.")
+        self.ctx.require_layer(self.what)
+        self.points, self.labels, self.box = _selection_prompts(self.ctx.image)
+        self.mode = "prompt" if self.points or self.box else "everything"
         super().prepare()
 
     def run_params(self):
-        return {"device_name": self.ctx.default_device(), "model_name": self.params["seg_model"]}
+        request = {"device_name": self.ctx.default_device(), "model_name": self.model, "mode": self.mode}
+        if self.mode == "prompt":
+            request.update(points=self.points, labels=self.labels, box=self.box)
+        return request
 
     def load_result(self, path):
-        if self.ctx.image.is_valid():
-            _add_png_as_layer(self.ctx.image, path, "Semantic Segmentation", opacity=50)
-            message = "Segmentation overlay added."
-        else:
-            _open_as_new_image(path, "Semantic Segmentation")
-            message = "Target image was closed; segmentation opened as a new image."
-        if self.params.get("object_hint"):
-            message += " (All detected classes are labelled; this action can't isolate a single object.)"
-        return message
+        if not self.ctx.image.is_valid():
+            _open_as_new_image(path, self.layer_name)
+            return "Target image was closed; segmentation opened as a new image."
+        if self.mode == "everything":
+            _add_png_as_layer(self.ctx.image, path, self.layer_name, opacity=60)
+            message = "Segmentation layer added with every object found."
+            if self.params.get("object_hint"):
+                message += " To isolate one object, select it or mark it with a path, then ask again."
+            return message
+        if self.params.get("output") == "layer":
+            _add_png_as_layer(self.ctx.image, path, self.layer_name)
+            return "Segmented object added as a cutout layer."
+        _select_from_png(self.ctx.image, path, self.layer_name)
+        return "Segmented object selected and saved as an Image Segmentation channel."
 
 
 def create_job(action, params, ctx):
