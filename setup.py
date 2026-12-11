@@ -112,6 +112,8 @@ setup(
         "pydantic",
         "tomesd",
         "hf_xet",
+        # Model code used to convert GigaGAN (AuraSR) checkpoints to OpenVINO.
+        "aura-sr",
     ],
 )
 
