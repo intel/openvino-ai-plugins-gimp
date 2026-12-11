@@ -48,6 +48,7 @@ from chat_actions_schema import (
     infer_sr_model,
     infer_steps,
     infer_width,
+    install_target,
     installed_models_context,
     INTENT_SYSTEM_PROMPT,
     is_capability_question,
@@ -115,9 +116,10 @@ CLARIFY_TEXT = (
     "'upscale this 2x' or 'segment this image'."
 )
 HELP_TEXT = (
-    "I can generate images with Stable Diffusion, upscale the target image, or segment it. "
-    "For example: 'generate a green car', 'upscale this 2x' or 'segment this image'."
+    "I can generate images with Stable Diffusion, upscale the target image, segment it, or install a model. "
+    "For example: 'generate a green car', 'upscale this 2x', 'segment this image' or 'install sdxl turbo'."
 )
+INSTALL_HINT_TEXT = "Tell me which model to install, for example 'install sdxl turbo' or 'install SlimSAM'."
 
 
 def without_missing_source(result, text):
@@ -138,11 +140,44 @@ def with_source_image(result, text):
     return dict(result, action="img2img", params=fill_defaults("img2img", params))
 
 
-def resolve_conflict(result, text, retry=None):
-    return with_source_image(_resolve_conflict(result, text, retry), text)
+QUESTION_HINT = "\n(This is a question, not a task. Answer it with a reply and do not choose an action.)"
+QUESTION_SYSTEM_PROMPT = (
+    "You answer short questions for a user of a GIMP plug-in that generates images with Stable Diffusion models. "
+    "Answer in one or two plain sentences. If you do not know, say so. Do not output JSON or code.\n"
+    "The plug-in's chat can do this, so never say it cannot: " + HELP_TEXT + " To install a model the user says "
+    "'install <name>' with a model listed below or a Hugging Face repo id such as owner/name; it asks for "
+    "confirmation before downloading.\n"
+)
+_PROTOCOL_LEAK = re.compile(r'```|"(?:action|reply|params)"\s*:')
 
 
-def _resolve_conflict(result, text, retry=None):
+def leaks_protocol(text):
+    """True for output that is a failed attempt at the JSON protocol (code fences, JSON keys), not an answer."""
+    return bool(_PROTOCOL_LEAK.search(text or ""))
+
+
+def answer_as_question(text, ask=None):
+    """A small model drifts into actions after a few turns; answer the question separately before falling back to canned help."""
+    answer = ask(text) if ask else None
+    return answer or {"type": "reply", "text": HELP_TEXT}
+
+
+def ordered_action(expected, text):
+    """The action the user's words clearly order, built from those words without the model."""
+    if expected == "install_model":
+        return {"type": "action", "action": expected, "params": {"model": install_target(text)}}
+    if expected == "generate_image":
+        return {"type": "action", "action": expected, "params": fill_defaults(expected, {"prompt": text})}
+    scale = infer_scale(text) if expected == "super_resolution" else None
+    params = {"scale": scale} if scale else {}
+    return {"type": "action", "action": expected, "params": fill_defaults(expected, params)}
+
+
+def resolve_conflict(result, text, retry=None, ask=None):
+    return with_source_image(_resolve_conflict(result, text, retry, ask), text)
+
+
+def _resolve_conflict(result, text, retry=None, ask=None):
     """Fix an action that contradicts the user's words (e.g. 'generate a car' proposed as super resolution)."""
     if is_capability_question(text):
         return {"type": "reply", "text": HELP_TEXT}
@@ -156,20 +191,36 @@ def _resolve_conflict(result, text, retry=None):
     if result.get("type") == "reply" and result.get("text", "").strip(" `'\".").lower() in ACTIONS:
         # The model answered with a bare action name, which is no answer at all.
         return {"type": "reply", "text": HELP_TEXT if is_help_question(text) else CLARIFY_TEXT}
+    if result.get("type") == "reply" and leaks_protocol(result.get("text")):
+        # The model broke the JSON protocol; the user must never see that, so answer the message again as plain text.
+        return answer_as_question(text, ask)
+    if result.get("type") == "reply" and not (result.get("text") or "").strip():
+        # The model said nothing: do what the user's words clearly order, else answer or ask them to rephrase.
+        ordered = detect_conflict(None, text)
+        if ordered and (ordered != "install_model" or install_target(text)):
+            return ordered_action(ordered, text)
+        if ordered:
+            return {"type": "reply", "text": INSTALL_HINT_TEXT}
+        return answer_as_question(text, ask) if text.rstrip().endswith("?") else {"type": "reply", "text": CLARIFY_TEXT}
     if result.get("type") != "action":
         return result
     if is_help_question(text):
-        return {"type": "reply", "text": HELP_TEXT}
+        return answer_as_question(text, ask)
+    if result["action"] == "install_model" and not install_target(text):
+        if detect_conflict("install_model", text) == "generate_image":
+            # 'generate a logo with an install button' is an image request that merely mentions installing.
+            return {"type": "action", "action": "generate_image", "params": fill_defaults("generate_image", {"prompt": text})}
+        # Installing downloads gigabytes, so it needs an explicit order such as 'install sdxl turbo'.
+        return {"type": "reply", "text": INSTALL_HINT_TEXT}
     result = without_missing_source(result, text)
     expected = detect_conflict(result["action"], text)
     if expected is None:
         return result
     log.warning(f"Proposed '{result['action']}' contradicts the request; expected '{expected}'.")
+    if expected == "install_model" and not install_target(text):
+        return {"type": "reply", "text": INSTALL_HINT_TEXT}
     if expected != "generate_image":
-        # These need no free text, so build them directly from the user's words.
-        scale = infer_scale(text) if expected == "super_resolution" else None
-        params = {"scale": scale} if scale else {}
-        return {"type": "action", "action": expected, "params": fill_defaults(expected, params)}
+        return ordered_action(expected, text)
     retried = retry(f"{text}\n(Use the generate_image action.)") if retry else None
     if retried and retried.get("type") == "action" and retried["action"] in ("generate_image", "img2img"):
         return without_missing_source(retried, text)
@@ -183,6 +234,10 @@ def attach_notes(result, text):
             own = user_prompt(text)
             if own:
                 result.setdefault("params", {})["prompt"] = own  # never paraphrase what the user wrote
+        if result.get("action") == "install_model":
+            wanted = install_target(text)
+            if wanted:
+                result.setdefault("params", {})["model"] = wanted  # the user's own words, not the LLM's paraphrase
         notes = unsupported_setting_notes(text)
         asked = requested_scale(text) if result.get("action") == "super_resolution" else None
         if asked is not None and asked > 4:
@@ -383,7 +438,7 @@ class LocalBackend:
         return self._apply_user_settings(parse_model_text(raw), text)
 
     def _answer_question(self, text):
-        hint = "\n(This is a question, not a task. Answer it with a reply and do not choose an action.)"
+        hint = QUESTION_HINT
         result = self._retry(text + hint)
         if result.get("type") != "reply":
             result = {"type": "reply", "text": HELP_TEXT if is_help_question(text) else CLARIFY_TEXT}
@@ -393,14 +448,38 @@ class LocalBackend:
         self.turns += 1
         return parse_model_text(self._generate(hinted_text))
 
+    def _ask_plain(self, text):
+        # Own plain-text session: after a few action turns the conversation pulls every message towards an action.
+        # Like the intent step, this restarts the conversation afterwards.
+        config = self.pipe.get_generation_config()
+        config.max_new_tokens = 160
+        config.do_sample = False
+        try:
+            self.pipe.finish_chat()
+        except Exception:
+            pass
+        self.pipe.start_chat(QUESTION_SYSTEM_PROMPT + model_context())
+        try:
+            answer = str(self.pipe.generate(text, config)).strip()
+        except Exception:
+            log.warning("Answering the question failed.\n" + traceback.format_exc())
+            return None
+        finally:
+            self.pipe.finish_chat()
+            self._start_chat()
+        return {"type": "reply", "text": answer} if answer and not leaks_protocol(answer) and extract_json_object(answer) is None else None
+
     def _apply_user_settings(self, result, text):
         # Stated settings win, then the LLM's number if the user wrote it; model and power mode carry over.
-        result = resolve_conflict(result, text, self._retry)
+        result = resolve_conflict(result, text, self._retry, self._ask_plain)
         stated = stated_settings(text)
         llm_power = (result.get("params") or {}).get("power_mode")
         if "power_mode" not in stated and llm_power in POWER_MODES and mentions_power_topic(text):
             stated["power_mode"] = llm_power  # the user's wording was too unusual for the regex
-        self.sticky.update({k: v for k, v in stated.items() if k in STICKY_SETTINGS})
+        # Remembered only when the action takes the setting: 'install sdxl turbo' or a question about a model is no choice of model.
+        takes_settings = result.get("type") == "action" and result["action"] != "install_model"  # its 'model' is the install target
+        accepted = ACTIONS[result["action"]]["params"] if takes_settings else {}
+        self.sticky.update({k: v for k, v in stated.items() if k in STICKY_SETTINGS and k in accepted})
         if result.get("type") == "action":
             action_params = ACTIONS[result["action"]]["params"]
             llm_params = result.get("params") or {}
@@ -570,12 +649,13 @@ class ClaudeBackend:
                 self.tool_results[extra["id"]] = ("Skipped: only one action can run at a time.", True)
             first = tool_uses[0]
             params = dict(first.get("input")) if isinstance(first.get("input"), dict) else {}
-            action_params = ACTIONS.get(first.get("name"), {}).get("params", {})
+            # An install's 'model' is the install target, not a choice of image model, so nothing is remembered for it.
+            action_params = {} if first.get("name") == "install_model" else ACTIONS.get(first.get("name"), {}).get("params", {})
             stated = stated_settings(text)
             for key, value in stated.items():
                 if key in action_params:
                     params[key] = value
-            self.sticky.update({k: v for k, v in stated.items() if k in STICKY_SETTINGS})
+            self.sticky.update({k: v for k, v in stated.items() if k in STICKY_SETTINGS and k in action_params})
             for key in STICKY_SETTINGS:
                 if key in action_params:
                     if key == "seg_model" and key not in stated:

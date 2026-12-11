@@ -77,23 +77,50 @@ _LEGACY_SD_MODELS = {
 }
 
 
+def _catalog_spec(entry, **extra):
+    defaults = entry.get("defaults", {})
+    return {
+        **extra,
+        "name": entry["name"],
+        "steps": defaults.get("steps", 20),
+        "guidance": defaults.get("guidance", 7.5),
+        "max_guidance": defaults.get("max_guidance"),
+        "negative_prompt": defaults.get("negative_prompt", True),
+        "genai": True,
+    }
+
+
+def _catalog_alias(model_id, entry):
+    """Wording that names a catalog model nobody wrote an alias for: its display name or its id."""
+    name_words = re.findall(r"[a-z0-9.+]+", re.sub(r"\[.*?\]|\(.*?\)", "", entry["name"].lower()))
+    id_words = re.findall(r"[a-z0-9]+", model_id.lower())
+    patterns = []
+    for words in (name_words, id_words):
+        if words:
+            patterns.append(r"(?<![a-z0-9])" + r"[\s_-]*".join(re.escape(word) for word in words) + r"(?![a-z0-9])")
+    return "|".join(patterns)
+
+
 def _build_sd_models():
     models = {}
     for model_id, alias in _GENAI_SD_ALIASES.items():
         entry = genai_models.CATALOG.get(model_id)
         if entry is None:
             continue
-        defaults = entry.get("defaults", {})
-        models[model_id] = {
-            **alias,
-            "name": entry["name"],
-            "subdir": ["stable-diffusion-ov", *entry.get("path", model_id).split("/")],
-            "steps": defaults.get("steps", 20),
-            "guidance": defaults.get("guidance", 7.5),
-            "max_guidance": defaults.get("max_guidance"),
-            "negative_prompt": defaults.get("negative_prompt", True),
-            "genai": True,
-        }
+        models[model_id] = _catalog_spec(
+            entry, **alias, subdir=["stable-diffusion-ov", *entry.get("path", model_id).split("/")]
+        )
+    # Anything else added to genai_models.json that generates images works in chat too; inpainting is not offered.
+    for model_id, entry in genai_models.CATALOG.items():
+        if model_id in models or entry.get("kind") == "inpainting":
+            continue
+        models[model_id] = _catalog_spec(
+            entry,
+            family=None,
+            aliases=_catalog_alias(model_id, entry),
+            auto=True,
+            subdir=["stable-diffusion-ov", *entry.get("path", model_id).split("/")],
+        )
     for model_id, spec in _LEGACY_SD_MODELS.items():
         models[model_id] = {
             **spec, "steps": 20, "guidance": 7.5, "max_guidance": None, "negative_prompt": True, "genai": False,
@@ -102,6 +129,18 @@ def _build_sd_models():
 
 
 SD_MODELS = _build_sd_models()
+
+# ControlNet models the Image Generation dialog offers. Chat can't drive them (they need a control image), like the
+# catalog's inpainting models (they need a mask layer). Mirrors g_supported_model_map in model_manager.py (unit-tested).
+_CONTROLNET_MODELS = {
+    "controlnet_openpose": ("Stable Diffusion 1.5 [Controlnet OpenPose] [FP16]", ["stable-diffusion-ov", "controlnet-openpose"]),
+    "controlnet_canny": ("Stable Diffusion 1.5 [Controlnet Canny] [FP16]", ["stable-diffusion-ov", "controlnet-canny"]),
+    "controlnet_scribble": ("Stable Diffusion 1.5 [Controlnet Scribble] [FP16]", ["stable-diffusion-ov", "controlnet-scribble"]),
+    "controlnet_referenceonly": (
+        "Stable Diffusion 1.5 [Controlnet Reference-Only] [FP16]", ["stable-diffusion-ov", "controlnet-referenceonly"]
+    ),
+}
+PLUGIN_ONLY_NOTE = "not usable from chat because they need a mask layer or a control image; use Layer > OpenVINO-AI-Plugins > Image Generation"
 
 # Text-to-image exports the user added themselves, found under the weights folder like the dialog does.
 _LOCAL_SD_MODELS = {}
@@ -176,6 +215,10 @@ def infer_sd_model(text):
     lowered = (text or "").lower()
     for model_id, spec in _LOCAL_SD_MODELS.items():
         if spec["pattern"] and re.search(spec["pattern"], lowered):
+            return model_id
+    # Catalog additions name themselves exactly, so they win over family wording such as 'sdxl' in the table below.
+    for model_id, spec in SD_MODELS.items():
+        if spec.get("auto") and re.search(spec["aliases"], lowered):
             return model_id
     for model_id, spec in SD_MODELS.items():
         if re.search(spec["aliases"], lowered):
@@ -516,6 +559,19 @@ ACTIONS = {
             },
         },
     },
+    "install_model": {
+        "description": (
+            "Download and install an image generation or segmentation model the user asks for by name, "
+            "for example 'install sdxl turbo' or 'download SlimSAM'. Only for orders to install or download."
+        ),
+        "params": {
+            "model": {
+                "type": "string",
+                "required": True,
+                "description": "The model name exactly as the user said it, e.g. 'sdxl turbo'.",
+            },
+        },
+    },
 }
 
 
@@ -638,16 +694,22 @@ def mentions_power_topic(text):
 
 
 # Words that clearly name an action. Only used to catch a small local LLM picking the wrong one.
+_ORDER_OPENING = (
+    r"^\s*(?:(?:please|kindly|can you|could you|would you|will you|i want to|i would like to|i'd like to|i need to|let's|lets|go ahead and)[\s,]+)*"
+)
 _ACTION_WORDS = {
     "generate_image": r"\b(generate|draw|paint|render|imagine)\b|\bcreate\s+(an?\s+)?(new\s+)?(image|picture|photo|art|illustration)\b",
     "super_resolution": r"\bup[\s-]?scal|\bupsampl|super[\s-]*resolution|\benlarge\b|\bhigher[\s-]*res|\benhance\s+(the\s+)?(image\s+)?resolution",
     "segment": r"\bsegment",
+    # Only an order that opens with the verb; 'draw a download button' must stay an image request.
+    "install_model": _ORDER_OPENING + r"(?:install|download)\b",
 }
 _ACTION_FAMILY = {
     "generate_image": "generate_image",
     "img2img": "generate_image",
     "super_resolution": "super_resolution",
     "segment": "segment",
+    "install_model": "install_model",
 }
 
 
@@ -658,6 +720,114 @@ def detect_conflict(action, text):
     if not hits or _ACTION_FAMILY.get(action) in hits:
         return None
     return hits[0]
+
+
+# 'get a cat picture' must not become an install, so these extra verbs count only when the model itself proposed installing.
+_INSTALL_ORDER = re.compile(_ORDER_OPENING + r"(?:install|download|add|get|fetch|grab|pull)\b(?P<rest>.*)$", re.I | re.S)
+_INSTALL_STOP_WORDS = frozenset("the a an model models please for me to my of new called named".split())
+_NO_MODEL_NAMED = frozenset("model models it one this that something anything things stuff".split())
+
+
+def install_target(text):
+    """The model the user asked to install or download, in their own words, or None when it is not such an order."""
+    found = _INSTALL_ORDER.match(text or "")
+    if not found:
+        return None
+    rest = found.group("rest").strip()
+    previous = None
+    while previous != rest:
+        previous = rest
+        rest = re.sub(r"[\s.!?,]+$", "", rest)
+        rest = re.sub(r"\s+(?:please|for me|now)$", "", rest, flags=re.I)
+    rest = re.sub(r"^(?:me\s+)?(?:(?:the|a|an)\s+)?(?:new\s+)?(?:models?\s+)?(?:(?:called|named)\s+)?", "", rest, flags=re.I)
+    rest = re.sub(r"\s+models?$", "", rest, flags=re.I)
+    rest = rest.strip()
+    return None if not rest or rest.lower() in _NO_MODEL_NAMED else rest
+
+
+_HF_REPO = r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}"
+_HF_URL = re.compile(rf"https?://(?:www\.)?huggingface\.co/({_HF_REPO})(?:/[^\s]*)?(?=[\s,;)]|$)", re.I)
+_HF_ID = re.compile(rf"(?<![\w./:@-])({_HF_REPO})(?![\w/@-])(?!\.\w)")
+_NOT_REPOS = frozenset("and/or he/she his/her yes/no on/off w/o i/o either/or input/output read/write".split())
+
+
+def parse_hf_repo(text):
+    """The Hugging Face repo id in the user's words ('owner/name' or a huggingface.co link), else None."""
+    text = text or ""
+    found = _HF_URL.search(text) or _HF_ID.search(text)
+    if not found:
+        return None
+    repo = found.group(1)
+    owner, name = repo.split("/")
+    if repo.lower() in _NOT_REPOS or name.lower().endswith((".git", ".co", ".com")) or owner.isdigit() and name.isdigit():
+        return None
+    return repo
+
+
+def _install_tokens(text):
+    # 'stable diffusion xl', 'sd xl' and 'sdxl' are one name; the catalog spells it several ways.
+    lowered = re.sub(r"stable[\s_-]*diffusion", "sd", (text or "").lower())
+    lowered = re.sub(r"\bsd[\s_-]*xl\b", "sdxl", lowered)
+    return re.findall(r"[a-z]+|\d+(?:\.\d+)?", lowered)
+
+
+def _has_token(token, have):
+    # A bare version ('sd 3') also names its decimal versions ('3.0', '3.5').
+    return token in have or (token.isdigit() and any(item.startswith(token + ".") for item in have))
+
+
+def resolve_install_target(query, installable):
+    """
+    Map the user's words to one model the model manager can install. `installable` is the manager's own list
+    ([{id, name, install_status}]), so the id that is sent back always comes from the manager, never from the user.
+    Returns ("match", entry), ("ambiguous", [entries]) or ("unknown", None); an entry is {kind, id, name, status}.
+    """
+    seg = infer_seg_model(query)
+    if seg:
+        return "match", {"kind": "segmentation", "id": seg, "name": SEG_MODELS[seg]["name"], "status": None}
+    repo = parse_hf_repo(query)
+    if repo:
+        return "match", {"kind": "hf_repo", "id": repo, "name": repo, "status": None}
+    if re.search(_SEG_MODEL_TOPIC, (query or "").lower()):
+        # 'sam' or 'segmentation' without a model: offer the segmentation catalog.
+        return "ambiguous", [
+            {"kind": "segmentation", "id": model, "name": details["name"], "status": None}
+            for model, details in SEG_MODELS.items()
+        ]
+    # The exact words first, so a model really named 'My New Model' survives the filler-word filter; then without filler.
+    words = _install_tokens(query)
+    wanted = [token for token in words if token not in _INSTALL_STOP_WORDS]
+    attempts = []
+    if any(token not in _GENERIC_WORDS for token in words):
+        attempts.append(words)
+    if wanted and wanted != words:
+        attempts.append(wanted)
+    for attempt in attempts:
+        found = _match_catalog_images(attempt, query, installable)
+        if found:
+            return found
+    return "unknown", None
+
+
+_GENERIC_WORDS = frozenset("the a an model models please for me to of".split())
+
+
+def _match_catalog_images(wanted, query, installable):
+    """("match", entry) or ("ambiguous", entries) for the manager's models containing every wanted word, else None."""
+    candidates = []
+    for item in installable or []:
+        id_tokens = _install_tokens(item.get("id"))
+        have = set(id_tokens) | set(_install_tokens(item.get("name")))
+        if "sdxl" in have:
+            have |= {"sd", "xl"}  # 'xl base' and 'stable diffusion' also name the SDXL models
+        if all(_has_token(token, have) for token in wanted):
+            entry = {"kind": "image", "id": item["id"], "name": item.get("name", item["id"]), "status": item.get("install_status")}
+            if id_tokens == wanted or item["id"].lower() == (query or "").strip().lower():
+                return "match", entry
+            candidates.append(entry)
+    if len(candidates) == 1:
+        return "match", candidates[0]
+    return ("ambiguous", candidates) if candidates else None
 
 
 _QUESTION = r"^\s*(what|which|how|who|why|when|where|can you|could you|do you|does|is|are)\b|\?\s*$"
@@ -716,7 +886,11 @@ def names_source_image(text):
 
 
 _MODELS_WORD = r"\bmodels?\b"
-_MODELS_ASKING = r"\b(which|what|list|show|installed|available|have|loaded|using)\b"
+_MODELS_ASKING = r"\b(which|what|list|show|installed|available|have|loaded|using|download(?:able)?|installable|uninstalled)\b"
+_NOT_INSTALLED_ASK = (
+    r"\bnot\s+(?:yet\s+)?installed\b|\buninstalled\b|\bdownloadable\b|\binstallable\b|\bmissing\b"
+    r"|\b(?:to|can|could|may|should)\s+(?:i\s+|we\s+)?(?:download|install)\b|\bavailable\s+(?:to|for)\s+(?:download|install)"
+)
 _NOT_SD_MODELS = r"\b(llm|chat\s+model|qwen|phi)\b"
 _SR_MODEL_TOPIC = r"\b(?:super[\s-]*resolution|up[\s-]?scal(?:e|es|ed|ing))\b"
 _MODEL_INVENTORY_LEAD = (
@@ -807,13 +981,33 @@ def sam_prompts(selection_bounds, image_size, paths):
     return points, labels, box
 
 
+def plugin_only_sd_models(weight_path):
+    """(name, installed) for the inpainting and ControlNet models the Image Generation dialog has and chat can't use."""
+    found = [
+        (entry["name"], _genai_export_present(weight_path, model_id))
+        for model_id, entry in genai_models.CATALOG.items()
+        if entry.get("kind") == "inpainting"
+    ]
+    found += [
+        (name, os.path.isfile(os.path.join(weight_path, *subdir, "install_info.json")))
+        for name, subdir in _CONTROLNET_MODELS.values()
+    ]
+    return found
+
+
 def installed_models_context(weight_path):
     """Installed-model facts for the chat model's system prompt; empty when the weights folder is unknown."""
     if not weight_path:
         return ""
     sd = ", ".join(sd_model_name(m) for m in installed_sd_models(weight_path)) or "none"
+    sd_missing = ", ".join(sd_model_name(m) for m in uninstalled_sd_models(installed_sd_models(weight_path)))
+    if sd_missing:
+        sd += f". Not installed (say 'install <name>' to download): {sd_missing}"
     installed_sr = installed_sr_models(weight_path)
     sr = ", ".join(installed_sr) or "none"
+    plugin_only = ", ".join(
+        f"{name} ({'installed' if present else 'not installed'})" for name, present in plugin_only_sd_models(weight_path)
+    )
     installed_seg = installed_seg_models(weight_path)
     downloadable = ", ".join(m for m in SEG_MODELS if m not in installed_seg)
     if installed_seg:
@@ -828,6 +1022,7 @@ def installed_models_context(weight_path):
     return (
         "Models installed on this computer (answer questions about installed models from this list only):\n"
         f"- Stable Diffusion: {sd}\n"
+        f"- Inpainting and ControlNet ({PLUGIN_ONLY_NOTE}): {plugin_only}\n"
         f"- Super Resolution: {sr}. {_sr_choice_text(installed_sr)}\n"
         f"- Image Segmentation: {seg}"
     )
@@ -843,7 +1038,8 @@ def format_segmentation_models(weight_path):
         status = "installed" + (", default" if model == default else "") if model in installed else "not installed"
         lines.append(f"- {details['name']}: {size} download, {status}")
     lines.append(
-        "Install or remove models with the Model button in Layer > OpenVINO-AI-Plugins > Image Segmentation. "
+        "To download one, say 'install' followed by its name, e.g. 'install SAM 2.1 Hiera-Small'. "
+        "You can also install or remove models with the Model button in Layer > OpenVINO-AI-Plugins > Image Segmentation. "
         "Name an installed model in a request to use it, e.g. 'segment this with SAM 2.1 Hiera-Small'."
     )
     return "\n".join(lines)
@@ -870,24 +1066,52 @@ def is_models_question(text):
     )
 
 
-def format_installed_models(installed, loaded=None, power_mode_ids=()):
-    """Plain-text answer listing the installed SD model ids (`loaded` and `power_mode_ids` are model ids)."""
-    if not installed:
-        return (
-            "No Stable Diffusion models are installed yet. "
-            "Install one from the Stable Diffusion plugin's Model button."
-        )
-    lines = ["Installed Stable Diffusion models:"]
-    for model_id in installed:
-        tags = []
-        if model_id == loaded:
-            tags.append("loaded")
-        if model_id in power_mode_ids:
-            tags.append("power modes")
-        lines.append(f"- {sd_model_name(model_id)}" + (f" ({', '.join(tags)})" if tags else ""))
-    if loaded not in installed:
-        lines.append("None is loaded right now; one loads on your next image request.")
-    lines.append("Name one in a request to use it, e.g. 'generate a castle with sdxl turbo'.")
+def asks_for_uninstalled_models(text):
+    """'Show models not installed' / 'which models can I download': the answer lists only what is missing."""
+    return bool(re.search(_NOT_INSTALLED_ASK, (text or "").lower()))
+
+
+def uninstalled_sd_models(installed):
+    """Models that are not installed but can be downloaded; local-only catalog entries (no repo) cannot."""
+    return [
+        model_id for model_id in SD_MODELS
+        if model_id not in installed and (model_id not in genai_models.CATALOG or "repo" in genai_models.CATALOG[model_id])
+    ]
+
+
+def format_installed_models(installed, loaded=None, power_mode_ids=(), uninstalled_only=False, plugin_only=()):
+    """Plain-text answer for Stable Diffusion models (`loaded` and `power_mode_ids` are model ids): what is
+    installed and, below it, what can be installed. With `uninstalled_only` just the second part. `plugin_only`
+    is (name, installed) pairs for models the Image Generation dialog has but chat can't use."""
+    lines = []
+    if not uninstalled_only:
+        if not installed:
+            lines.append("No Stable Diffusion models are installed yet.")
+        else:
+            lines.append("Installed Stable Diffusion models:")
+            for model_id in installed:
+                tags = []
+                if model_id == loaded:
+                    tags.append("loaded")
+                if model_id in power_mode_ids:
+                    tags.append("power modes")
+                lines.append(f"- {sd_model_name(model_id)}" + (f" ({', '.join(tags)})" if tags else ""))
+            if loaded not in installed:
+                lines.append("None is loaded right now; one loads on your next image request.")
+            lines.append("Name one in a request to use it, e.g. 'generate a castle with sdxl turbo'.")
+    missing = uninstalled_sd_models(installed)
+    if missing:
+        if lines:
+            lines.append("")
+        lines.append("Not installed yet (available to download):")
+        lines.extend(f"- {sd_model_name(model_id)}" for model_id in missing)
+        lines.append("To download one, say 'install' followed by its name.")
+    elif uninstalled_only:
+        lines.append("Every Stable Diffusion model AI Chat can use is already installed.")
+    if plugin_only and not uninstalled_only:
+        lines.append("")
+        lines.append(f"Also available, but {PLUGIN_ONLY_NOTE}:")
+        lines.extend(f"- {name} ({'installed' if present else 'not installed'})" for name, present in plugin_only)
     return "\n".join(lines)
 
 
@@ -1026,6 +1250,11 @@ _UNSUPPORTED_SETTINGS = (
         "Note: chat can't pick the device; the power mode decides which devices Stable Diffusion uses.",
         r"\b(on|using|with)\s+(the\s+)?(gpu|npu|cpu)\b",
     ),
+    (
+        "Note: chat can't use ControlNet or inpainting (they need a control image or a mask layer), so this is a plain "
+        "text-to-image request. Use Layer > OpenVINO-AI-Plugins > Image Generation for those.",
+        r"\bcontrol[\s-]*nets?\b|\binpaint",
+    ),
 )
 
 
@@ -1097,8 +1326,25 @@ def validate_action(action_name, params):
     return True, cleaned
 
 
+def describe_repo_install(details):
+    """Confirmation card text for a Hugging Face repo that was inspected before asking."""
+    facts = [f"{details.get('class_name') or 'OpenVINO'} image model", details.get("size_text") or "unknown size"]
+    facts.append(f"license {details['license']}" if details.get("license") else "license not stated")
+    if details.get("free_text"):
+        facts.append(f"{details['free_text']} free on disk")
+    text = f"Download and install {details['repo']} from Hugging Face ({', '.join(facts)})"
+    if details.get("large"):
+        text += f". LARGE DOWNLOAD: about {details.get('size_text')}, so check your disk space and time before confirming"
+    return text
+
+
 def describe_action(action_name, params):
     """Human-readable summary built from validated params, not from LLM free text."""
+    if action_name == "install_model":
+        details = params.get("inspect")
+        if isinstance(details, dict) and details.get("repo"):
+            return describe_repo_install(details)
+        return f"Download and install the model \"{params.get('model', '')}\""
     if action_name == "generate_image":
         text = f"Generate a new image: \"{params.get('prompt', '')}\""
     elif action_name == "img2img":

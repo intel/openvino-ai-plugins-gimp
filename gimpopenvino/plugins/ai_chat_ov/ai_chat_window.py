@@ -30,6 +30,7 @@ from gi.repository import Gimp, GLib, Gtk, Pango
 from tools.tools_utils import ChatOptionCache
 from tools.llm_model_manager import LLM_PRESETS, get_installed_llms
 from tools.chat_actions_schema import (
+    asks_for_uninstalled_models,
     describe_action,
     installed_sd_models,
     format_segmentation_models,
@@ -38,6 +39,7 @@ from tools.chat_actions_schema import (
     is_segmentation_models_question,
     is_super_resolution_models_question,
     names_model_exactly,
+    parse_hf_repo,
     refresh_local_sd_models,
     resolve_sd_model,
     validate_action,
@@ -553,7 +555,9 @@ class AIChatWindow(Gtk.Window):
             return
         if answer_here:
             # Answered from the installed-model list; a small local LLM gets this wrong.
-            self._log("assistant", chat_dispatch.installed_models_reply(self.config_path_output))
+            self._log("assistant", chat_dispatch.installed_models_reply(
+                self.config_path_output, uninstalled_only=asks_for_uninstalled_models(text)
+            ))
             return
         self._set_busy(True, "Thinking...")
 
@@ -586,7 +590,11 @@ class AIChatWindow(Gtk.Window):
                 self._log("error", f"The assistant proposed an invalid action: {cleaned}{hint}")
                 self._report_action_result(f"Invalid action parameters: {cleaned}", True)
                 return False
-            error, model_note = self._resolve_requested_model(cleaned)
+            repo = parse_hf_repo(cleaned.get("model")) if action == "install_model" else None
+            if repo:
+                self._inspect_then_propose(action, cleaned, repo)
+                return False
+            error, model_note = (None, None) if action == "install_model" else self._resolve_requested_model(cleaned)
             if error:
                 self._log("error", error)
                 self._report_action_result(error, True)
@@ -598,6 +606,33 @@ class AIChatWindow(Gtk.Window):
                 self._log("note", note)
         else:
             self._log("error", result.get("text") or "Unknown response from chat backend.")
+        return False
+
+    def _inspect_then_propose(self, action, params, repo):
+        """Look the Hugging Face repo up first, so the card shows its real size and licence (or why it can't be used)."""
+        self._set_busy(True, f"Checking {repo} on Hugging Face...")
+
+        def worker():
+            info, error = None, None
+            try:
+                info = chat_dispatch.inspect_repo(self.config_path_output, repo)
+            except chat_dispatch.ActionError as e:
+                error = str(e)
+            except Exception as e:
+                traceback.print_exc()
+                error = f"{type(e).__name__}: {e}"
+            GLib.idle_add(self._on_repo_inspected, action, params, info, error)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_repo_inspected(self, action, params, info, error):
+        self._set_busy(False)
+        problem = error or chat_dispatch.inspection_problem(info)
+        if problem:
+            self._log("error", problem)
+            self._report_action_result(problem, True)
+            return False
+        self._set_pending(action, dict(params, inspect=info))
         return False
 
     def _resolve_requested_model(self, params):
@@ -669,7 +704,23 @@ class AIChatWindow(Gtk.Window):
         self._set_busy(False)
         self._finish_action(ok, message)
         self._refresh_images()  # a result opened as a new image becomes the target
+        if ok and getattr(job, "watching", False):
+            self._start_watch(job)
         return False
+
+    def _start_watch(self, job):
+        """Follow a long-running job (a model download) without keeping the chat busy."""
+        def post(kind, text):
+            GLib.idle_add(self._log, kind, text)
+
+        def worker():
+            try:
+                job.watch(post)
+            except Exception as e:
+                traceback.print_exc()
+                post("error", f"Lost track of the install: {type(e).__name__}: {e}")
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _finish_action(self, ok, message):
         self._action_line("done" if ok else "failed")

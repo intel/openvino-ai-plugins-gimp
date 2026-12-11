@@ -28,6 +28,7 @@ import time
 from gi.repository import Gimp, Gio
 
 from plugin_utils import save_image
+from tools import model_install_client as install_client
 from tools.chat_actions_schema import (
     default_seg_model,
     fit_sd_size,
@@ -35,7 +36,9 @@ from tools.chat_actions_schema import (
     installed_sd_models,
     installed_seg_models,
     installed_sr_models,
+    plugin_only_sd_models,
     refresh_local_sd_models,
+    resolve_install_target,
     resolve_sd_model,
     sam_prompts,
     sd_default_settings,
@@ -218,11 +221,13 @@ def _power_modes_supported(model, config_path_output):
     )
 
 
-def installed_models_reply(config_path_output):
+def installed_models_reply(config_path_output, uninstalled_only=False):
     installed = installed_sd_models(config_path_output["weight_path"])
     loaded = (_sd_query(b"model_name", timeout=0.3) or "").strip().lower() or None
     power_ids = [m for m in installed if _power_modes_supported(m, config_path_output)]
-    return format_installed_models(installed, loaded, power_ids)
+    return format_installed_models(
+        installed, loaded, power_ids, uninstalled_only, plugin_only_sd_models(config_path_output["weight_path"])
+    )
 
 
 def _launch_sd_server(ctx, model, power_mode, progress, size=None):
@@ -584,8 +589,310 @@ class _SegmentJob(_ScriptJob):
         return "Segmented object selected and saved as an Image Segmentation channel."
 
 
+def _install_choices(entries, limit=8):
+    names = [f"- {entry['name']}" for entry in entries[:limit]]
+    if len(entries) > limit:
+        names.append(f"- and {len(entries) - limit} more")
+    return "\n".join(names)
+
+
+def _ensure_model_manager(python_path):
+    from model_management_window import ensure_model_management_server  # imports GTK, so only inside GIMP
+
+    try:
+        ensure_model_management_server(python_path)
+    except RuntimeError as e:
+        raise ActionError(f"The model manager did not start: {e}") from e
+
+
+# ---------------------------------------------------------------- Model installs
+
+INSTALL_POLL_S = 2
+INSTALL_LOST_POLLS = 5
+INSPECT_TIMEOUT_S = 120
+_sam_installs = {}  # model or repo -> the installer process this plug-in started
+
+
+def _stderr_tail(text, lines=4):
+    kept = [line.rstrip() for line in (text or "").splitlines() if line.strip() and not any(n in line for n in _LOG_NOISE)]
+    return "\n".join(kept[-lines:])
+
+
+def inspect_repo(config_path_output, repo):
+    """Ask hf_model_install.py what a Hugging Face repo is (size, licence, installable?). Blocks: call it off the main thread."""
+    command = [
+        config_path_output["python_path"], os.path.join(TOOLS_DIR, "hf_model_install.py"),
+        "inspect", repo, "--weights", config_path_output["weight_path"],
+    ]
+    try:
+        result = subprocess.run(
+            command, creationflags=_creationflags(), capture_output=True, text=True, timeout=INSPECT_TIMEOUT_S
+        )
+    except subprocess.TimeoutExpired as e:
+        raise ActionError(f"Hugging Face did not answer within {INSPECT_TIMEOUT_S} seconds.") from e
+    try:
+        return json.loads(result.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as e:
+        detail = _stderr_tail(result.stderr)
+        raise ActionError(f"Could not check {repo} on Hugging Face." + (f"\n{detail}" if detail else "")) from e
+
+
+def inspection_problem(info):
+    """Why an inspected repo cannot be installed, or None when it can."""
+    if info.get("error"):
+        return info["error"]
+    if not info.get("supported"):
+        return info.get("reason") or "This repo cannot be installed."
+    return None
+
+
+class _InstallJob:
+    """
+    Starts a model download and returns at once; watch() then follows it on a thread of its own and posts
+    progress into the chat, so a multi-gigabyte download does not lock the chat panel.
+    Image models install through the model manager server, segmentation models through sam_ov.py --convert,
+    and pre-exported OpenVINO repos through hf_model_install.py (inspected before the confirmation card).
+    The id handed to the manager always comes from the manager's own installable list, never from the user's text.
+    """
+
+    def __init__(self, ctx, params):
+        self.ctx = ctx
+        self.query = params["model"]
+        self.inspection = params.get("inspect")
+        self.target = None
+        self.message = ""
+        self.watching = False
+        self.proc = None
+
+    def prepare(self):
+        pass  # nothing to read from GIMP
+
+    def work(self, progress):
+        python_path = self.ctx.config_path_output["python_path"]
+        kind, found = resolve_install_target(self.query, [])
+        if kind == "match" and found["kind"] == "hf_repo":
+            self.target = found
+            self._start_repo(progress)
+            return
+        if kind == "unknown":
+            progress("Contacting the model manager...")
+            _ensure_model_manager(python_path)
+            try:
+                _installed, installable = install_client.fetch_model_details()
+            except install_client.InstallClientError as e:
+                raise ActionError(str(e)) from e
+            kind, found = resolve_install_target(self.query, installable)
+            if kind == "unknown":
+                offered = [
+                    {"name": item["name"]} for item in installable if item.get("install_status") != "installed"
+                ]
+                hint = f"\nModels you can install:\n{_install_choices(offered)}" if offered else ""
+                raise ActionError(
+                    f'I couldn\'t find a model matching "{self.query}" in the catalog. To install from Hugging Face, '
+                    f"give the repo, for example 'install OpenVINO/some-model-ov'.{hint}"
+                )
+        if kind == "ambiguous":
+            raise ActionError(
+                f'"{self.query}" matches several models. Say which one:\n{_install_choices(found)}'
+            )
+        self.target = found
+        if found["kind"] == "segmentation":
+            self._start_segmentation(progress)
+        else:
+            self._start_image(progress)
+
+    def _start_image(self, progress):
+        name, model_id = self.target["name"], self.target["id"]
+        if self.target["status"] == "installed":
+            self.message = f"{name} is already installed."
+            return
+        progress(f"Starting the download of {name}...")
+        try:
+            started = install_client.start_install(model_id)
+        except install_client.InstallClientError as e:
+            raise ActionError(str(e)) from e
+        self.watching = True
+        if started:
+            self.message = f"Started installing {name}. Progress will show here; you can keep chatting meanwhile."
+        else:
+            self.message = f"{name} is already being installed. Progress will show here."
+
+    def _start_segmentation(self, progress):
+        model, name = self.target["id"], self.target["name"]
+        weight_path = self.ctx.config_path_output["weight_path"]
+        if model in installed_seg_models(weight_path):
+            self.message = f"{name} is already installed."
+            return
+        running = _sam_installs.get(model)
+        if running is not None and running.poll() is None:
+            self.message = f"{name} is already being installed; it will be ready when the download finishes."
+            return
+        progress(f"Starting the download of {name}...")
+        self.status_path = self.ctx.path("chat_sam_install_status.json")
+        self.log_path = self.ctx.path("chat_sam_install.log")
+        for path in (self.status_path, self.log_path):
+            if os.path.exists(path):
+                os.remove(path)
+        command = [
+            self.ctx.config_path_output["python_path"],
+            os.path.join(TOOLS_DIR, "sam_ov.py"),
+            "--convert", model,
+            "--status-file", self.status_path,
+        ]
+        with open(self.log_path, "w") as log:
+            self.proc = subprocess.Popen(
+                command, creationflags=_creationflags(), stdout=log, stderr=subprocess.STDOUT
+            )
+        _sam_installs[model] = self.proc
+        self.watching = True
+        self.message = (
+            f"Started installing {name}. It is downloaded and converted in the background; "
+            "progress will show here and you can keep chatting meanwhile."
+        )
+
+    def _start_repo(self, progress):
+        repo = self.target["id"]
+        info = self.inspection
+        if not info or info.get("repo") != repo:
+            progress(f"Checking {repo} on Hugging Face...")
+            info = inspect_repo(self.ctx.config_path_output, repo)
+        problem = inspection_problem(info)
+        if problem:
+            raise ActionError(problem)
+        running = _sam_installs.get(repo)
+        if running is not None and running.poll() is None:
+            self.message = f"{repo} is already being installed."
+            return
+        progress(f"Starting the download of {repo}...")
+        self.status_path = self.ctx.path("chat_hf_install_status.json")
+        self.log_path = self.ctx.path("chat_hf_install.log")
+        for path in (self.status_path, self.log_path):
+            if os.path.exists(path):
+                os.remove(path)
+        command = [
+            self.ctx.config_path_output["python_path"],
+            os.path.join(TOOLS_DIR, "hf_model_install.py"),
+            "install", repo,
+            "--weights", self.ctx.config_path_output["weight_path"],
+            "--revision", info["revision"],  # exactly the version that was shown on the card
+            "--status-file", self.status_path,
+        ]
+        with open(self.log_path, "w") as log:
+            self.proc = subprocess.Popen(command, creationflags=_creationflags(), stdout=log, stderr=subprocess.STDOUT)
+        _sam_installs[repo] = self.proc
+        self.watching = True
+        self.message = (
+            f"Started installing {repo} ({info.get('size_text', 'unknown size')}). "
+            "Progress will show here and you can keep chatting meanwhile."
+        )
+
+    def finish(self):
+        return self.message
+
+    def abort(self):
+        pass
+
+    def watch(self, post):
+        """Runs on a worker thread until the install ends; `post(kind, text)` writes a chat line."""
+        if self.target["kind"] == "segmentation":
+            self._watch_process(post, self._segmentation_ready, "is installed and ready to use.")
+        elif self.target["kind"] == "hf_repo":
+            self._watch_process(post, self._repo_ready, self._repo_done_text)
+        else:
+            self._watch_image(post)
+
+    def _segmentation_ready(self):
+        return self.target["id"] in installed_seg_models(self.ctx.config_path_output["weight_path"])
+
+    def _installed_folder(self):
+        """The model folder named on the installer's last 'Installed <repo> as <folder>' line."""
+        try:
+            with open(self.log_path, "r", errors="replace") as f:
+                lines = [line.strip() for line in f if line.startswith("Installed ")]
+        except OSError:
+            return None
+        return lines[-1].rsplit("/", 1)[-1] if lines else None
+
+    def _repo_ready(self):
+        folder = self._installed_folder()
+        weights = self.ctx.config_path_output["weight_path"]
+        return bool(folder) and os.path.isfile(os.path.join(weights, "stable-diffusion-ov", folder, "model_index.json"))
+
+    def _repo_done_text(self):
+        folder = self._installed_folder()
+        return f"is installed as {folder}. Use it by name, for example 'generate a castle with {folder}'."
+
+    def _watch_image(self, post):
+        name, model_id = self.target["name"], self.target["id"]
+        last, lost = None, 0
+        while True:
+            time.sleep(INSTALL_POLL_S)
+            try:
+                status = install_client.install_status(model_id)
+            except install_client.InstallClientError as e:
+                lost += 1
+                if lost >= INSTALL_LOST_POLLS:
+                    post("error", f"Lost contact with the model manager while installing {name}: {e}")
+                    return
+                continue
+            state = status["state"]
+            if state == "unknown":
+                lost += 1  # the manager has no record of it (yet)
+                if lost >= INSTALL_LOST_POLLS:
+                    post("error", f"The model manager has no record of the {name} install.")
+                    return
+                continue
+            lost = 0
+            if state == install_client.STATE_COMPLETED:
+                post("result", f"{name} is installed and ready to use.")
+                return
+            if state == install_client.STATE_CANCELLED:
+                post("system", f"The {name} install was cancelled.")
+                return
+            if state == install_client.STATE_FAILED:
+                post("error", self._image_failure(name, model_id))
+                return
+            marker = (state, int(status["percent"] // 10))
+            if marker != last:
+                last = marker
+                post("system", f"{name}: {status['status']} ({int(status['percent'])}%)")
+
+    @staticmethod
+    def _image_failure(name, model_id):
+        try:
+            summary, details = install_client.error_details(model_id)
+        except install_client.InstallClientError:
+            return f"Installing {name} failed."
+        lines = [line for line in details.strip().splitlines() if line.strip()]
+        return f"Installing {name} failed: {summary}\n" + "\n".join(lines[-4:])
+
+    def _watch_process(self, post, is_ready, done_text):
+        """Follow an installer subprocess through its status file; `done_text` is a str or a callable giving one."""
+        name = self.target["name"]
+        last = None
+        while self.proc.poll() is None:
+            time.sleep(INSTALL_POLL_S)
+            try:
+                with open(self.status_path, "r") as f:
+                    status = json.load(f)
+            except (OSError, ValueError):
+                continue
+            fraction = status.get("progress")
+            marker = (status.get("message"), int(fraction * 10) if isinstance(fraction, (int, float)) else None)
+            if marker != last and status.get("message"):
+                last = marker
+                percent = f" ({int(fraction * 100)}%)" if isinstance(fraction, (int, float)) else ""
+                post("system", f"{name}: {status['message']}{percent}")
+        if self.proc.returncode == 0 and is_ready():
+            post("result", f"{name} {done_text() if callable(done_text) else done_text}")
+        else:
+            post("error", f"Installing {name} failed.\n{_log_tail(self.log_path)}")
+
+
 def create_job(action, params, ctx):
     """`params` must already be validated with chat_actions_schema.validate_action."""
+    if action == "install_model":
+        return _InstallJob(ctx, params)
     if action == "generate_image":
         return _SDJob(ctx, params, img2img=False)
     if action == "img2img":

@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(
     0,
@@ -33,6 +34,7 @@ from chat_actions_schema import detect_conflict, infer_scale, is_help_question, 
 from chat_actions_schema import is_capability_question  # noqa: E402
 from chat_actions_schema import names_model_exactly  # noqa: E402
 from chat_actions_schema import format_installed_models, is_models_question  # noqa: E402
+from chat_actions_schema import asks_for_uninstalled_models  # noqa: E402
 from chat_actions_schema import format_super_resolution_models, is_super_resolution_models_question  # noqa: E402
 from chat_actions_schema import build_system_prompt, installed_models_context  # noqa: E402
 from chat_actions_schema import infer_guidance, infer_num_images, infer_seed, infer_steps  # noqa: E402
@@ -41,6 +43,7 @@ from chat_actions_schema import sd_max_guidance, sd_supports_img2img  # noqa: E4
 from chat_actions_schema import fit_sd_size, infer_height, infer_size, infer_width, sd_size_rules  # noqa: E402
 from chat_actions_schema import refresh_local_sd_models, sd_model_name  # noqa: E402
 from chat_actions_schema import is_command_intent  # noqa: E402
+from chat_actions_schema import install_target, resolve_install_target  # noqa: E402
 
 TOOLS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "gimpopenvino", "plugins", "openvino_utils", "tools")
 
@@ -211,6 +214,44 @@ class ModelsQuestionTests(unittest.TestCase):
         self.assertNotIn("None is loaded", both)
         unloaded = format_installed_models(["sd_1.5_square_lcm"], loaded=None)
         self.assertIn("None is loaded", unloaded)
+
+    def test_not_installed_models_are_listed(self):
+        reply = format_installed_models(["sdxl_turbo_square", "sd_1.5_square_lcm"])
+        installed_part, _sep, missing_part = reply.partition("Not installed yet")
+        self.assertTrue(missing_part, reply)
+        self.assertIn("FLUX.1 Schnell", missing_part)
+        self.assertNotIn("FLUX.1 Schnell", installed_part)
+        self.assertNotIn("Stable Diffusion XL Turbo", missing_part)  # installed ones are not offered again
+        self.assertIn("say 'install'", missing_part)
+
+    def test_not_installed_only_answer(self):
+        reply = format_installed_models(["sdxl_turbo_square"], uninstalled_only=True)
+        self.assertNotIn("Installed Stable Diffusion models", reply)
+        self.assertNotIn("Stable Diffusion XL Turbo", reply)
+        self.assertIn("Not installed yet", reply)
+        everything = format_installed_models(list(SD_MODELS), uninstalled_only=True)
+        self.assertIn("already installed", everything)
+        self.assertNotIn("Not installed yet", format_installed_models(list(SD_MODELS)))
+
+    def test_questions_about_what_can_be_downloaded(self):
+        for text in (
+            "what models are available for image generation ?",
+            "show list of models not installed",
+            "which models can I download?",
+            "what image models can i install",
+            "list downloadable models",
+        ):
+            self.assertTrue(is_models_question(text), text)
+        for text in ("show list of models not installed", "which models can I download?", "list downloadable models"):
+            self.assertTrue(asks_for_uninstalled_models(text), text)
+        for text in ("what models are available for image generation ?", "which sd models do i have"):
+            self.assertFalse(asks_for_uninstalled_models(text), text)
+        for text in ("download sdxl turbo", "install the flux model"):
+            self.assertFalse(is_models_question(text), text)
+
+    def test_llm_context_names_the_installable_models(self):
+        with tempfile.TemporaryDirectory() as weights:
+            self.assertIn("Not installed (say 'install <name>' to download):", installed_models_context(weights))
 
 
 class SdSettingsTests(unittest.TestCase):
@@ -514,7 +555,7 @@ class SdSettingsTests(unittest.TestCase):
         self.assertEqual(result, {
             "type": "action", "action": "super_resolution", "params": {"scale": 2, "sr_model": "esrgan"},
         })
-        self.assertEqual(server.resolve_conflict(reply, "can I use esrgan to upscale 2x?"), reply)
+        self.assertEqual(server.resolve_conflict(reply, "can I use esrgan to upscale 2x?", None, lambda text: None)["text"], server.HELP_TEXT)
 
     def test_super_resolution_model_choice(self):
         from chat_actions_schema import describe_action, infer_sr_model
@@ -797,6 +838,45 @@ class ModelSelectionTests(unittest.TestCase):
                 self.assertEqual(spec["name"], catalogue[model_id]["name"], model_id)
         for model_id in ("flux_1_schnell_int4", "flux_2_klein_4b", "qwen_image", "qwen_image_2_1", "z_image_turbo"):
             self.assertIn(model_id, SD_MODELS)  # a renamed catalog id would otherwise drop the model silently
+        from chat_actions_schema import _CONTROLNET_MODELS
+
+        for model_id, (name, subdir) in _CONTROLNET_MODELS.items():
+            self.assertEqual((name, subdir), (catalogue[model_id]["name"], catalogue[model_id]["install_subdir"]), model_id)
+        self.assertEqual(
+            sorted(k for k in catalogue if k.startswith("controlnet")), sorted(_CONTROLNET_MODELS)
+        )  # a ControlNet model added to the Model Manager must be listed here too
+
+    def test_requests_naming_controlnet_or_inpainting_get_a_note(self):
+        for text in ("use controlnet canny to draw a cat", "inpaint the sky", "draw a cat with openpose control net"):
+            self.assertEqual(len(unsupported_setting_notes(text)), 1, text)
+            result = server.attach_notes({"type": "action", "action": "generate_image", "params": {"prompt": text}}, text)
+            self.assertIn("ControlNet or inpainting", result["notes"][0], text)
+        for text in ("draw a cat", "what is inpainting?"):
+            self.assertEqual(server.attach_notes({"type": "reply", "text": "x"}, text), {"type": "reply", "text": "x"})
+        self.assertEqual(unsupported_setting_notes("draw a cat"), [])
+
+    def test_models_answer_mentions_inpainting_and_controlnet_models_chat_cannot_use(self):
+        import tempfile
+
+        from chat_actions_schema import _CONTROLNET_MODELS, PLUGIN_ONLY_NOTE, plugin_only_sd_models
+
+        with tempfile.TemporaryDirectory() as weights:
+            found = dict(plugin_only_sd_models(weights))
+            for name, _subdir in _CONTROLNET_MODELS.values():
+                self.assertFalse(found[name], name)
+            self.assertTrue(any("Inpainting" in name for name in found))
+            self.assertTrue(any("Controlnet Canny" in name for name in found))
+            subdir = _CONTROLNET_MODELS["controlnet_canny"][1]
+            os.makedirs(os.path.join(weights, *subdir))
+            open(os.path.join(weights, *subdir, "install_info.json"), "w").close()
+            found = dict(plugin_only_sd_models(weights))
+            self.assertTrue(found[_CONTROLNET_MODELS["controlnet_canny"][0]])
+            answer = format_installed_models([], plugin_only=sorted(found.items()))
+            self.assertIn(PLUGIN_ONLY_NOTE, answer)
+            self.assertIn("Controlnet Canny] [FP16] (installed)", answer)
+            self.assertIn("(not installed)", answer)
+            self.assertNotIn(PLUGIN_ONLY_NOTE, format_installed_models([], uninstalled_only=True, plugin_only=sorted(found.items())))
+            self.assertIn("Controlnet", installed_models_context(weights))
 
     def test_installed_and_resolve(self):
         import tempfile
@@ -920,15 +1000,285 @@ class ValidateActionTests(unittest.TestCase):
 class SchemaTests(unittest.TestCase):
     def test_local_json_schema(self):
         schema = json.loads(build_local_json_schema())
-        self.assertEqual(len(schema["anyOf"]), 5)
+        self.assertEqual(len(schema["anyOf"]), 6)
         reply = schema["anyOf"][-1]
         self.assertEqual(reply["required"], ["reply"])
 
     def test_claude_tools(self):
         tools = {t["name"]: t for t in build_claude_tools()}
-        self.assertEqual(set(tools), {"generate_image", "img2img", "super_resolution", "segment"})
+        self.assertEqual(set(tools), {"generate_image", "img2img", "super_resolution", "segment", "install_model"})
         self.assertEqual(tools["generate_image"]["input_schema"]["required"], ["prompt"])
+        self.assertEqual(tools["install_model"]["input_schema"]["required"], ["model"])
         self.assertEqual(tools["img2img"]["input_schema"]["properties"]["strength"]["maximum"], 1.0)
+
+
+class InstallModelTests(unittest.TestCase):
+    INSTALLABLE = [
+        {"id": "sd_1.5_square_lcm", "name": "Stable Diffusion 1.5 LCM [Square] [FP16]", "install_status": "not_installed"},
+        {"id": "sd_1.5_inpainting", "name": "Stable Diffusion 1.5 [Inpainting] [FP16]", "install_status": "not_installed"},
+        {"id": "sdxl_base_1.0_square", "name": "Stable Diffusion XL Base 1.0 [Square] [FP16]", "install_status": "installed"},
+        {"id": "sdxl_turbo_square", "name": "Stable Diffusion XL Turbo [Square] [FP16]", "install_status": "not_installed"},
+        {"id": "flux_1_schnell_int4", "name": "FLUX.1 Schnell [INT4]", "install_status": "not_installed"},
+        {"id": "flux_1_fill_dev", "name": "FLUX.1 Fill [Inpainting] [INT4]", "install_status": "not_installed"},
+        {"id": "qwen_image", "name": "Qwen-Image [INT4]", "install_status": "not_installed"},
+        {"id": "qwen_image_2_1", "name": "Qwen-Image-2.1 [INT4]", "install_status": "not_installed"},
+    ]
+
+    def test_target_is_the_users_own_words(self):
+        cases = {
+            "install sdxl turbo": "sdxl turbo",
+            "Please download the SDXL Turbo model": "SDXL Turbo",
+            "can you install a new model called flux schnell?": "flux schnell",
+            "download model qwen image for me": "qwen image",
+            "I'd like to install SlimSAM.": "SlimSAM",
+        }
+        for text, expected in cases.items():
+            self.assertEqual(install_target(text), expected, text)
+
+    def test_only_an_order_that_starts_with_the_verb_counts(self):
+        for text in (
+            "draw a download button",
+            "generate an image of a person who will install a model",
+            "how do I install models?",
+            "what models can I download?",
+            "upscale this",
+        ):
+            self.assertIsNone(install_target(text), text)
+
+    def test_conflict_reroutes_a_wrong_action_to_install(self):
+        wrong = {"type": "action", "action": "generate_image", "params": {"prompt": "sdxl turbo"}}
+        fixed = server.resolve_conflict(dict(wrong), "install sdxl turbo")
+        self.assertEqual((fixed["action"], fixed["params"]), ("install_model", {"model": "sdxl turbo"}))
+        self.assertEqual(server.resolve_conflict(dict(wrong), "draw a download button"), wrong)
+
+    def test_install_without_an_order_is_refused(self):
+        proposed = {"type": "action", "action": "install_model", "params": {"model": "flux"}}
+        self.assertEqual(server.resolve_conflict(dict(proposed), "i like flux")["type"], "reply")
+        self.assertEqual(server.resolve_conflict(dict(proposed), "install")["type"], "reply")
+        self.assertEqual(server.resolve_conflict(dict(proposed), "install flux schnell")["type"], "action")
+
+    def test_add_and_get_count_as_install_orders_only_when_the_model_proposed_installing(self):
+        proposed = {"type": "action", "action": "install_model", "params": {"model": "sdxl_turbo_square"}}
+        for text in ("add the sdxl turbo model", "get sdxl turbo", "could you grab sdxl turbo"):
+            fixed = server.attach_notes(server.resolve_conflict(dict(proposed), text), text)
+            self.assertEqual((fixed["action"], fixed["params"]["model"]), ("install_model", "sdxl turbo"), text)
+        wrong = {"type": "action", "action": "generate_image", "params": {"prompt": "a castle"}}
+        self.assertEqual(server.resolve_conflict(dict(wrong), "get a castle")["action"], "generate_image")
+
+    def test_image_request_that_mentions_installing_is_not_an_install(self):
+        proposed = {"type": "action", "action": "install_model", "params": {"model": "sam2.1-hiera-large"}}
+        for text, prompt in (
+            ("generate a logo with an install button", "a logo with an install button"),
+            ("generate an install wizard screenshot", "an install wizard screenshot"),
+        ):
+            fixed = server.attach_notes(server.resolve_conflict(dict(proposed), text), text)
+            self.assertEqual((fixed["action"], fixed["params"]["prompt"]), ("generate_image", prompt), text)
+
+    def test_a_question_the_model_answers_with_an_action_is_answered_separately(self):
+        proposed = {"type": "action", "action": "generate_image", "params": {"prompt": "sdxl turbo"}}
+        answer = {"type": "reply", "text": "A fast one-step image model."}
+        self.assertEqual(server.resolve_conflict(dict(proposed), "what is sdxl turbo?", None, lambda text: answer), answer)
+        self.assertEqual(server.resolve_conflict(dict(proposed), "what is sdxl turbo?", None, lambda text: None)["text"], server.HELP_TEXT)
+        self.assertEqual(server.resolve_conflict(dict(proposed), "what is sdxl turbo?")["text"], server.HELP_TEXT)
+
+    def test_leaked_protocol_output_is_never_shown_to_the_user(self):
+        leaked = {"type": "reply", "text": 'Yes, I can.\n```json\n{"action": "install_model", "model": "x"}\n```'}
+        answer = {"type": "reply", "text": "Yes: say 'install sdxl turbo'."}
+        self.assertEqual(server.resolve_conflict(dict(leaked), "can you install models?", None, lambda text: answer), answer)
+        self.assertEqual(server.resolve_conflict(dict(leaked), "can you install models?")["text"], server.HELP_TEXT)
+        for text in ("```json {}```", '{"reply": "broken', 'the "action": was'):
+            self.assertTrue(server.leaks_protocol(text), text)
+        for text in ("Sure, say install sdxl turbo.", "SDXL Turbo is a fast model."):
+            self.assertFalse(server.leaks_protocol(text), text)
+
+    def test_the_question_prompt_tells_the_model_what_the_chat_can_do(self):
+        self.assertIn("never say it cannot", server.QUESTION_SYSTEM_PROMPT)
+        self.assertIn("install", server.QUESTION_SYSTEM_PROMPT)
+
+    def test_an_empty_model_reply_is_never_shown_as_a_blank_message(self):
+        empty = {"type": "reply", "text": ""}
+        text = "generate an install wizard screenshot"
+        fixed = server.attach_notes(server.resolve_conflict(dict(empty), text), text)
+        self.assertEqual((fixed["action"], fixed["params"]["prompt"]), ("generate_image", "an install wizard screenshot"))
+        self.assertEqual(server.resolve_conflict(dict(empty), "upscale this 2x")["params"]["scale"], 2)
+        self.assertEqual(server.resolve_conflict(dict(empty), "segment this image")["action"], "segment")
+        self.assertEqual(server.resolve_conflict(dict(empty), "install")["text"], server.INSTALL_HINT_TEXT)
+        self.assertEqual(server.resolve_conflict(dict({"type": "reply", "text": "  "}), "hmm")["text"], server.CLARIFY_TEXT)
+        answer = {"type": "reply", "text": "A fast model."}
+        self.assertEqual(server.resolve_conflict(dict(empty), "what is sdxl turbo?", None, lambda t: answer), answer)
+
+    def test_install_without_naming_a_model_is_refused(self):
+        proposed = {"type": "action", "action": "install_model", "params": {"model": "sd_1.5_square"}}
+        for text in ("can you install models?", "install a model", "install it"):
+            self.assertEqual(server.resolve_conflict(dict(proposed), text)["type"], "reply", text)
+
+    def test_mentioning_a_model_while_installing_or_asking_does_not_change_the_image_model(self):
+        backend = server.LocalBackend.__new__(server.LocalBackend)
+        backend.sticky = {"model": "sd_1.5_square_lcm"}
+        install = {"type": "action", "action": "install_model", "params": {"model": "stabilityai/sdxl-turbo"}}
+        backend._apply_user_settings(install, "install stabilityai/sdxl-turbo")
+        backend._apply_user_settings({"type": "reply", "text": "A fast model."}, "what is sdxl turbo?")
+        self.assertEqual(backend.sticky, {"model": "sd_1.5_square_lcm"})
+        draw = {"type": "action", "action": "generate_image", "params": {"prompt": "a download button"}}
+        self.assertEqual(backend._apply_user_settings(draw, "draw a download button")["params"]["model"], "sd_1.5_square_lcm")
+
+    def test_naming_a_model_in_an_image_request_is_still_remembered(self):
+        backend = server.LocalBackend.__new__(server.LocalBackend)
+        backend.sticky = {}
+        first = {"type": "action", "action": "generate_image", "params": {"prompt": "a car"}}
+        backend._apply_user_settings(first, "generate a car with sdxl turbo")
+        self.assertEqual(backend.sticky, {"model": "sdxl_turbo_square"})
+        again = {"type": "action", "action": "generate_image", "params": {"prompt": "a dog"}}
+        self.assertEqual(backend._apply_user_settings(again, "now a dog")["params"]["model"], "sdxl_turbo_square")
+
+    def test_notes_keep_the_users_words(self):
+        result = {"type": "action", "action": "install_model", "params": {"model": "Stable Diffusion"}}
+        self.assertEqual(server.attach_notes(result, "install sdxl turbo")["params"]["model"], "sdxl turbo")
+
+    def test_validation_and_description(self):
+        ok, params = validate_action("install_model", {"model": " sdxl turbo "})
+        self.assertEqual((ok, params), (True, {"model": "sdxl turbo"}))
+        self.assertFalse(validate_action("install_model", {})[0])
+        self.assertEqual(describe_action("install_model", params), 'Download and install the model "sdxl turbo"')
+
+    def test_matching_by_id_name_and_tokens(self):
+        def pick(query):
+            kind, found = resolve_install_target(query, self.INSTALLABLE)
+            return kind, found["id"] if kind == "match" else sorted(item["id"] for item in found or [])
+
+        self.assertEqual(pick("sdxl turbo"), ("match", "sdxl_turbo_square"))
+        self.assertEqual(pick("SDXL Turbo"), ("match", "sdxl_turbo_square"))
+        self.assertEqual(pick("flux schnell"), ("match", "flux_1_schnell_int4"))
+        self.assertEqual(pick("qwen_image"), ("match", "qwen_image"))  # an exact id beats the longer 2.1 name
+        self.assertEqual(pick("stable diffusion xl base"), ("match", "sdxl_base_1.0_square"))
+
+    def test_different_spellings_of_the_same_model(self):
+        def pick(query):
+            kind, found = resolve_install_target(query, self.INSTALLABLE)
+            return kind, found["id"] if kind == "match" else sorted(item["id"] for item in found or [])
+
+        for query in ("sd xl base", "SD XL Base", "sd-xl base 1.0", "sdxl base", "stable diffusion xl base"):
+            self.assertEqual(pick(query), ("match", "sdxl_base_1.0_square"), query)
+        for query in ("sd xl turbo", "stable diffusion xl turbo", "sdxl turbo"):
+            self.assertEqual(pick(query), ("match", "sdxl_turbo_square"), query)
+        self.assertEqual(pick("xl base"), ("match", "sdxl_base_1.0_square"))
+        kind, found = resolve_install_target("stable diffusion", self.INSTALLABLE)
+        self.assertIn("sdxl_turbo_square", [item["id"] for item in found])
+        self.assertIn("sd_1.5_square_lcm", [item["id"] for item in found])
+        # A bare version names its decimal versions, so 'sd 1.5' and 'sd1.5' stay ambiguous rather than failing.
+        self.assertEqual(pick("sd1.5"), ("ambiguous", ["sd_1.5_inpainting", "sd_1.5_square_lcm"]))
+        kind, found = resolve_install_target("sd3", [{"id": "sd_3.0_med", "name": "Stable Diffusion 3.0 Medium"},
+                                                     {"id": "sd_3.5_med", "name": "Stable Diffusion 3.5 Medium"}])
+        self.assertEqual((kind, len(found)), ("ambiguous", 2))
+        self.assertEqual(resolve_install_target("sd 3.5", [{"id": "sd_3.0_med", "name": "x 3.0"},
+                                                           {"id": "sd_3.5_med", "name": "x 3.5"}])[1]["id"], "sd_3.5_med")
+
+    def test_several_matches_are_ambiguous_and_unknowns_are_unknown(self):
+        kind, found = resolve_install_target("flux", self.INSTALLABLE)
+        self.assertEqual((kind, len(found)), ("ambiguous", 2))
+        self.assertEqual(resolve_install_target("sd 1.5", self.INSTALLABLE)[0], "ambiguous")
+        self.assertEqual(resolve_install_target("stable diffusion 1.5", self.INSTALLABLE)[0], "ambiguous")
+        self.assertEqual(resolve_install_target("nonexistent thing", self.INSTALLABLE)[0], "unknown")
+        self.assertEqual(resolve_install_target("the model", self.INSTALLABLE)[0], "unknown")
+
+    def test_segmentation_models_resolve_without_the_manager(self):
+        kind, found = resolve_install_target("SlimSAM", [])
+        self.assertEqual((kind, found["kind"], found["id"]), ("match", "segmentation", "slimsam-77"))
+        kind, found = resolve_install_target("sam 2.1 small", [])
+        self.assertEqual((kind, found["id"]), ("match", "sam2.1-hiera-small"))
+        kind, found = resolve_install_target("a segmentation model", [])
+        self.assertEqual((kind, len(found) > 1), ("ambiguous", True))
+
+    def test_ids_come_only_from_the_manager_list(self):
+        kind, _found = resolve_install_target("../../etc/passwd; rm -rf", self.INSTALLABLE)
+        self.assertEqual(kind, "unknown")
+        kind, found = resolve_install_target("sdxl turbo", self.INSTALLABLE)
+        self.assertIn(found["id"], {item["id"] for item in self.INSTALLABLE})
+
+
+class CatalogAdditionTests(unittest.TestCase):
+    """A model added to genai_models.json is usable in chat without touching the chat code."""
+
+    ADDED = {
+        "my_new_model": {"name": "My New Model [FP16]", "repo": "someone/my-new-model-ov", "defaults": {"steps": 6, "guidance": 2.0}},
+        "sdxl_lightning": {"name": "SDXL Lightning [FP16]", "repo": "someone/sdxl-lightning-ov"},
+        "my_inpaint": {"name": "My Inpaint [Inpainting]", "repo": "someone/my-inpaint-ov", "kind": "inpainting"},
+        "local_only_model": {"name": "Local Only Model"},
+    }
+
+    def setUp(self):
+        import genai_models
+        import chat_actions_schema as schema
+
+        self.genai_models, self.schema = genai_models, schema
+        patcher = mock.patch.dict(genai_models.CATALOG, self.ADDED)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        table = mock.patch.object(schema, "SD_MODELS", schema._build_sd_models())
+        table.start()
+        self.addCleanup(table.stop)
+        # The action's model list is built at import, as it is after a restart with the edited catalog.
+        enum = mock.patch.dict(schema._MODEL_PARAM, {"enum": list(schema.SD_MODELS)})
+        enum.start()
+        self.addCleanup(enum.stop)
+
+    def install_export(self, weights, model_id):
+        folder = os.path.join(weights, "stable-diffusion-ov", model_id)
+        os.makedirs(os.path.join(folder, "unet"))
+        with open(os.path.join(folder, "model_index.json"), "w") as f:
+            json.dump({"_class_name": "StableDiffusionPipeline"}, f)
+        for name in ("openvino_model.xml", "openvino_model.bin"):
+            open(os.path.join(folder, "unet", name), "w").close()
+
+    def test_new_text_to_image_entries_become_chat_models(self):
+        table = self.schema.SD_MODELS
+        self.assertIn("my_new_model", table)
+        self.assertTrue(table["my_new_model"]["auto"])
+        self.assertEqual((table["my_new_model"]["steps"], table["my_new_model"]["guidance"]), (6, 2.0))
+        self.assertEqual(self.schema.sd_model_name("my_new_model"), "My New Model [FP16]")
+        self.assertNotIn("my_inpaint", table)  # chat generates text-to-image only
+        self.assertFalse(table["sdxl_turbo_square"].get("auto"))  # the hand-written aliases are untouched
+
+    def test_users_can_name_a_new_model(self):
+        infer = self.schema.infer_sd_model
+        for text in ("generate a cat with my new model", "draw a cat using My-New-Model", "a cat with my_new_model"):
+            self.assertEqual(infer(text), "my_new_model", text)
+        self.assertIsNone(infer("generate a cat"))
+        self.assertEqual(infer("generate a car with sdxl turbo"), "sdxl_turbo_square")
+
+    def test_a_new_model_beats_the_family_word_in_older_aliases(self):
+        infer = self.schema.infer_sd_model
+        self.assertEqual(infer("generate a car with sdxl lightning"), "sdxl_lightning")
+        self.assertEqual(infer("generate a car with sdxl"), "sdxl_base_1.0_square")
+
+    def test_installed_new_model_is_listed_and_usable(self):
+        with tempfile.TemporaryDirectory() as weights:
+            self.assertNotIn("my_new_model", self.schema.installed_sd_models(weights))
+            self.install_export(weights, "my_new_model")
+            installed = self.schema.installed_sd_models(weights)
+            self.assertIn("my_new_model", installed)
+            self.assertIn("My New Model", self.schema.format_installed_models(installed))
+            self.assertEqual(self.schema.resolve_sd_model("my_new_model", installed)[0], "my_new_model")
+            self.assertIn("My New Model", self.schema.installed_models_context(weights))
+            self.assertTrue(self.schema.validate_action("generate_image", {"prompt": "x", "model": "my_new_model"})[0])
+
+    def test_not_installed_list_offers_only_what_can_be_downloaded(self):
+        offered = self.schema.uninstalled_sd_models([])
+        self.assertIn("my_new_model", offered)
+        self.assertNotIn("local_only_model", offered)  # no repo: nothing to download
+        self.assertNotIn("sd_3.5_med_turbo_square", offered)  # same for the shipped local-only entries
+        self.assertNotIn("my_inpaint", offered)
+        self.assertNotIn("My New Model", self.schema.format_installed_models(["my_new_model"], uninstalled_only=True))
+
+    def test_new_model_not_installed_gets_a_clear_message(self):
+        model, note = self.schema.resolve_sd_model("my_new_model", ["sdxl_turbo_square"])
+        self.assertIsNone(model)
+        self.assertIn("My New Model", note)
+
+    def test_install_resolver_finds_the_new_catalog_model(self):
+        installable = [{"id": "my_new_model", "name": "My New Model [FP16]", "install_status": "not_installed"}]
+        kind, found = self.schema.resolve_install_target(self.schema.install_target("install my new model"), installable)
+        self.assertEqual((kind, found["id"]), ("match", "my_new_model"))
 
 
 class ParseModelTextTests(unittest.TestCase):
@@ -1012,6 +1362,13 @@ class ClaudeHistoryTests(unittest.TestCase):
         self.assertEqual(first_block["type"], "tool_result")
         self.assertEqual(first_block["tool_use_id"], "tu_1")
         self.assertEqual(first_block["content"], "Segmentation overlay added.")
+
+    def test_installing_a_model_does_not_change_the_image_model(self):
+        install = {"content": [{"type": "tool_use", "id": "tu_9", "name": "install_model", "input": {"model": "sdxl turbo"}}]}
+        claude = FakeClaude([install])
+        claude.sticky = {"model": "sd_1.5_square_lcm"}
+        result = claude.chat("install stabilityai/sdxl-turbo")
+        self.assertEqual((result["action"], claude.sticky), ("install_model", {"model": "sd_1.5_square_lcm"}))
 
     def test_unanswered_tool_use_still_gets_result(self):
         claude = FakeClaude([TOOL_USE, TEXT])
