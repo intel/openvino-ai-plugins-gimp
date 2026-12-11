@@ -6,7 +6,22 @@ from pathlib import Path
 
 from gimpopenvino.plugins.openvino_utils.tools.model_manager import ModelManager
 
+from gimpopenvino.plugins.openvino_utils.tools.openvino_common.gigagan_run_ov import (
+    convert_model as convert_gigagan_model, is_model_converted as is_gigagan_model_converted,
+)
+
 from gimpopenvino.install_utils import base_model_dir
+
+
+def gigagan_model_details(weight_path):
+    """GigaGAN super resolution model, in the same form as ModelManager's installable model details."""
+    return [{
+        "id": "gigagan",
+        "name": "Super Resolution: GigaGAN (AuraSR-v2, 4x)",
+        "install_status": "installed" if is_gigagan_model_converted(weight_path) else "not_installed",
+        "gigagan": True,
+    }]
+
 
 def main():
     try:
@@ -30,6 +45,7 @@ def main():
 
         while True:
             installed_models, installable_model_details = model_manager.get_all_model_details()
+            installable_model_details = installable_model_details + gigagan_model_details(weight_path)
 
             user_choice_to_model_id = {}
             for i in range(0, len(installable_model_details)):
@@ -59,7 +75,13 @@ def main():
                 if ch in user_choice_to_model_id:
                     install_details = user_choice_to_model_id[ch]
                     model_id = install_details["id"]
-                    if not model_manager.install_model(model_id):
+                    if install_details.get("gigagan"):
+                        try:
+                            convert_gigagan_model(weight_path)
+                        except Exception:
+                            print(f"Failed to install {install_details['name']}:")
+                            traceback.print_exc()
+                    elif not model_manager.install_model(model_id):
                         summary, details = model_manager.get_error_details(model_id)
                         print(f"Failed to install {install_details['name']}: {summary}")
                         if details != "None":

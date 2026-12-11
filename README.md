@@ -137,6 +137,8 @@ The very first time you do "Load Models", it may take a few minutes. Subsequent 
 ### OpenVINO™ Super Resolution Plugin
 ![](gifs/super-res.webp)
 
+Models: `esrgan`, `sr_1033` and `sr_1032` are included with the plugins. **GigaGAN (AuraSR-v2, 4x)** is a GAN upsampler that restores more detail. Adobe has not released GigaGAN weights, so it uses [fal/AuraSR-v2](https://huggingface.co/fal/AuraSR-v2) (Apache 2.0), an open GigaGAN-based model. The first time it is used, about 2.4 GB is downloaded and converted to OpenVINO (a ~400 MB model); you can also install it ahead of time with the `-i` model setup or `python -m gimpopenvino.plugins.openvino_utils.tools.openvino_common.gigagan_run_ov`. It runs on CPU, GPU and NPU and always upscales 4x; smaller scales are downsampled from the 4x result.
+
 ### FastSD Plugin
 ![FastSD plugin screenshot](gifs/fastsd-plugin.png)
 
@@ -150,6 +152,7 @@ Note: For NPU usage please use the `rupeshs/sd15-lcm-square-openvino-int8` model
 # Acknowledgements
 * Plugin architecture inspired from GIMP-ML - https://github.com/kritiksoman/GIMP-ML/tree/GIMP3-ML
 * Stable Diffusion Engine - https://github.com/bes-dev/stable_diffusion.openvino
+* GigaGAN upsampler - AuraSR by fal.ai: https://huggingface.co/fal/AuraSR-v2, https://github.com/fal-ai/aura-sr
 * Rupesh Sreeraman for his contribution of FastSD to the repo, and for being an Intel&reg; Software Innovator for OpenVINO&trade; champion! - https://github.com/rupeshs
 
 # License
