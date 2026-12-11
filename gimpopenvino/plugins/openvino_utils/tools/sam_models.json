@@ -1,0 +1,10 @@
+{
+  "slimsam-77": {"name": "SlimSAM-77 (fast)", "repo": "nielsr/slimsam-77-uniform", "arch": "sam", "download_mb": 37},
+  "sam-vit-base": {"name": "SAM ViT-Base", "repo": "facebook/sam-vit-base", "arch": "sam", "download_mb": 357},
+  "sam-vit-large": {"name": "SAM ViT-Large", "repo": "facebook/sam-vit-large", "arch": "sam", "download_mb": 1191},
+  "sam-vit-huge": {"name": "SAM ViT-Huge", "repo": "facebook/sam-vit-huge", "arch": "sam", "download_mb": 2445},
+  "sam2.1-hiera-tiny": {"name": "SAM 2.1 Hiera-Tiny", "repo": "facebook/sam2.1-hiera-tiny", "arch": "sam2", "download_mb": 148},
+  "sam2.1-hiera-small": {"name": "SAM 2.1 Hiera-Small", "repo": "facebook/sam2.1-hiera-small", "arch": "sam2", "download_mb": 175},
+  "sam2.1-hiera-base-plus": {"name": "SAM 2.1 Hiera-Base+", "repo": "facebook/sam2.1-hiera-base-plus", "arch": "sam2", "download_mb": 308},
+  "sam2.1-hiera-large": {"name": "SAM 2.1 Hiera-Large", "repo": "facebook/sam2.1-hiera-large", "arch": "sam2", "download_mb": 856}
+}
