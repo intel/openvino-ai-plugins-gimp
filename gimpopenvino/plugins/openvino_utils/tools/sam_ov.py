@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import traceback
 
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)), "openvino_common")])
@@ -166,16 +167,20 @@ def main():
         run_request(request, work_dir, shared_dir, weight_path, status)
         request["inference_status"] = "success"
         write_json(run_file, request)
-        error_log = os.path.join(shared_dir, "error_log.txt")
-        if os.path.isfile(error_log):
-            os.remove(error_log)
         return 0
     except Exception as error:
+        # Each failed run keeps its own log, so runs at the same time cannot overwrite or remove
+        # each other's. The plugin shows its path with the error.
+        error_log = os.path.join(shared_dir, f"sam_error_{time.strftime('%Y%m%d-%H%M%S')}_{os.getpid()}.txt")
+        try:
+            with open(error_log, "w") as file:
+                traceback.print_exc(file=file)
+            request["error_log"] = os.path.normpath(error_log)
+        except OSError:
+            pass
         request["inference_status"] = "failed"
         request["error"] = str(error)
         write_json(run_file, request)
-        with open(os.path.join(shared_dir, "error_log.txt"), "w") as file:
-            traceback.print_exc(file=file)
         return 1
 
 

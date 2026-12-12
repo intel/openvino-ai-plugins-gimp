@@ -157,7 +157,9 @@ def run_sam(image, request, config_path_output, work_dir, progress_bar=None, dia
         result = {"inference_status": "failed"}
     if result.get("inference_status") != "success":
         error = result.get("error") or _("Inference not successful.")
-        return None, error + "\n" + _("See error_log.txt in the GIMP-OpenVINO folder for details.")
+        if result.get("error_log"):
+            error += "\n" + _("See {} for details.").format(result["error_log"])
+        return None, error
     return result, None
 
 
