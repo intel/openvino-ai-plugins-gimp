@@ -38,8 +38,10 @@ INPUT_SIZE = 1024
 LOWRES_SIZE = 256
 PIXEL_MEAN = np.array([123.675, 116.28, 103.53], dtype=np.float32)
 PIXEL_STD = np.array([58.395, 57.12, 57.375], dtype=np.float32)
-# Everything mode removes duplicate candidates whenever it has more than this many, to bound memory.
-MAX_CANDIDATES = 512
+# Everything mode keeps at most this many masks, the ones with the best predicted IoU. Duplicates are
+# removed, and the limit applied, whenever twice as many candidates have built up, which bounds memory
+# at about 2 x 1024 x 128 KB of low-res logits.
+MAX_MASKS = 1024
 
 
 def model_dir(weight_path, model_name):
@@ -430,7 +432,9 @@ class SamOV:
         candidates, scores, boxes = [], [], []
 
         def remove_duplicates():
-            keep = _box_nms(np.array(boxes, dtype=np.float32), np.array(scores, dtype=np.float32), nms_thresh)
+            # _box_nms returns the kept candidates best first.
+            keep = _box_nms(np.array(boxes, dtype=np.float32), np.array(scores, dtype=np.float32),
+                            nms_thresh)[:MAX_MASKS]
             candidates[:] = [candidates[i] for i in keep]
             scores[:] = [scores[i] for i in keep]
             boxes[:] = [boxes[i] for i in keep]
@@ -462,7 +466,7 @@ class SamOV:
                     candidates.append(m.astype(np.float16))
                     scores.append(s)
                     boxes.append([xs_.min(), ys_.min(), xs_.max(), ys_.max()])
-                if len(candidates) > MAX_CANDIDATES:
+                if len(candidates) > 2 * MAX_MASKS:
                     remove_duplicates()
             if progress:
                 progress((b + 1) / n_batches)
