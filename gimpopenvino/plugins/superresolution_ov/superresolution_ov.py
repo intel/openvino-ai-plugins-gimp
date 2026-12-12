@@ -328,8 +328,7 @@ def run(procedure, run_mode, image, layer, config, data):
 
                     return result
             elif response == Gtk.ResponseType.APPLY:
-                url = "https://github.com/intel/openvino-ai-plugins-gimp.git/README.md"
-                Gio.app_info_launch_default_for_uri(url, None)
+                open_url("https://github.com/intel/openvino-ai-plugins-gimp/blob/main/README.md", dialog)
                 continue
             else:
                 dialog.destroy()

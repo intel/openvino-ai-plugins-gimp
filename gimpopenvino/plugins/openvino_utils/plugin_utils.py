@@ -64,5 +64,19 @@ def save_image(image, drawable, file_path):
     pdb_proc.run(pdb_config)
 
 
+def open_url(url, parent=None):
+    """
+    Open a URL in the default browser and bring the browser to the front.
+
+    Without a launch context, the desktop (on Wayland in particular) is not told that the user
+    asked for the browser, so it opens in the background. show_uri_on_window passes on the
+    time of the click and the parent window, which the desktop uses to allow the focus change.
+    """
+    try:
+        Gtk.show_uri_on_window(parent, url, Gtk.get_current_event_time())
+    except GLib.Error:
+        Gio.app_info_launch_default_for_uri(url, None)
+
+
 def N_(message):
     return message
