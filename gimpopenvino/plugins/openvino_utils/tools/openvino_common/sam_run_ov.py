@@ -311,9 +311,12 @@ class SamOV:
     def set_image(self, image, cache_file=None):
         """Compute (or load cached) image features for an RGB uint8 image."""
         pixel_values, self.original_size, self.resized_size = self.preprocess(image)
-        # Images of different shapes can have the same bytes, so the shape is part of the key.
-        key = "{}:{}:{}".format(hashlib.sha1(np.ascontiguousarray(image).tobytes()).hexdigest(),
-                                "x".join(map(str, image.shape)), self.model_name)
+        # Images of different shapes can have the same bytes, so the shape is part of the key. The
+        # encoder weights' size and time identify the installed model, so a reinstall invalidates it.
+        weights = os.stat(os.path.splitext(self._encoder_path)[0] + ".bin")
+        key = "{}:{}:{}:{}:{}".format(hashlib.sha1(np.ascontiguousarray(image).tobytes()).hexdigest(),
+                                      "x".join(map(str, image.shape)), self.model_name,
+                                      weights.st_size, weights.st_mtime_ns)
         names = [output.get_any_name() for output in self.decoder.inputs
                  if output.get_any_name() not in ("point_coords", "point_labels")]
         if cache_file and os.path.isfile(cache_file):
