@@ -1105,8 +1105,7 @@ def run(procedure, run_mode, image, layer, config, data):
 
                 continue
             elif response == Gtk.ResponseType.HELP:
-                url = "https://github.com/intel/openvino-ai-plugins-gimp.git"
-                Gio.app_info_launch_default_for_uri(url, None)
+                open_url("https://github.com/intel/openvino-ai-plugins-gimp", dialog)
                 continue
             elif response in (SDDialogResponse.LoadModelComplete, SDDialogResponse.LoadModelFailed):
                 busy = False
