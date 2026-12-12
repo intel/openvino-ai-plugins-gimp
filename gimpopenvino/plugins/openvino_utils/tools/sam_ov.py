@@ -40,19 +40,22 @@ def write_status(path, data):
 
 
 def read_image(path):
-    """Read the image GIMP exported: returns (HxWx3 RGB uint8, HxW alpha uint8 or None)."""
-    image = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-    if image is None:
+    """
+    Read the image GIMP exported. Returns (source, rgb): source is the image as exported, HxWx3 BGR
+    or HxWx4 BGRA, 8 or 16 bits per channel; rgb is an HxWx3 RGB uint8 copy for the model.
+    """
+    source = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if source is None:
         raise RuntimeError("Could not read the input image cache.png")
-    if image.dtype == np.uint16:
+    if source.dtype not in (np.uint8, np.uint16):
+        raise RuntimeError(f"Unsupported image format: {source.dtype}")
+    if source.ndim == 2:
+        source = cv2.cvtColor(source, cv2.COLOR_GRAY2BGR)
+    rgb = source[:, :, 2::-1]
+    if rgb.dtype == np.uint16:
         # GIMP exports high bit depth images as 16-bit PNG.
-        image = (image.astype(np.float32) / 257.0 + 0.5).astype(np.uint8)
-    elif image.dtype != np.uint8:
-        raise RuntimeError(f"Unsupported image format: {image.dtype}")
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    alpha = image[:, :, 3] if image.shape[2] == 4 else None
-    return np.ascontiguousarray(image[:, :, 2::-1]), alpha
+        rgb = (rgb.astype(np.float32) / 257.0 + 0.5).astype(np.uint8)
+    return source, np.ascontiguousarray(rgb)
 
 
 def run_request(request, work_dir, shared_dir, weight_path, status):
@@ -61,7 +64,7 @@ def run_request(request, work_dir, shared_dir, weight_path, status):
     mode = request.get("mode", "prompt")
 
     sam = SamOV(weight_path, model_name, device, status=status)
-    image, alpha = read_image(os.path.join(work_dir, "cache.png"))
+    source, image = read_image(os.path.join(work_dir, "cache.png"))
 
     status("Encoding image...")
     # The embedding cache is shared by all runs, so refining prompts on the same image is fast.
@@ -75,7 +78,7 @@ def run_request(request, work_dir, shared_dir, weight_path, status):
         )
         if not masks:
             raise RuntimeError("No objects were found in the image")
-        output = render_masks(masks, image.shape)
+        output = cv2.cvtColor(render_masks(masks, image.shape), cv2.COLOR_RGBA2BGRA)
         request["num_masks"] = len(masks)
     else:
         points = request.get("points") or []
@@ -85,14 +88,15 @@ def run_request(request, work_dir, shared_dir, weight_path, status):
         mask, score = sam.predict(points=points, labels=labels, box=box)
         if not mask.any():
             raise RuntimeError("No object was found for the selection / path points")
-        mask_alpha = mask.astype(np.uint8) * 255
-        if request.get("output") == "layer" and alpha is not None:
+        # The result keeps the source's colours and bit depth, so a cutout loses no precision.
+        mask_alpha = mask.astype(source.dtype) * np.iinfo(source.dtype).max
+        if request.get("output") == "layer" and source.shape[2] == 4:
             # A cutout keeps the image's own transparency inside the mask.
-            mask_alpha = np.minimum(mask_alpha, alpha)
-        output = np.dstack([image, mask_alpha])
+            mask_alpha = np.minimum(mask_alpha, source[:, :, 3])
+        output = np.dstack([source[:, :, :3], mask_alpha])
         request["score"] = score
 
-    if not cv2.imwrite(os.path.join(work_dir, "cache.png"), cv2.cvtColor(output, cv2.COLOR_RGBA2BGRA)):
+    if not cv2.imwrite(os.path.join(work_dir, "cache.png"), output):
         raise RuntimeError("Could not write the result image cache.png")
 
 
