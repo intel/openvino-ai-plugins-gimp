@@ -98,6 +98,9 @@ def main():
                             print(f"Failed to install {install_details['name']}:")
                             traceback.print_exc()
                     elif install_details.get("gigagan"):
+                        if is_gigagan_model_converted(weight_path):
+                            print(f"{install_details['name']} is already installed.")
+                            continue
                         try:
                             convert_gigagan_model(weight_path)
                         except Exception:

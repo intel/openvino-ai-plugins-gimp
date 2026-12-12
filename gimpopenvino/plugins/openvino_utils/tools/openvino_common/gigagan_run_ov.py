@@ -77,12 +77,18 @@ def convert_model(weight_path, status=_print_status):
         raise ImportError("GigaGAN needs the aura-sr package to convert the model: pip install aura-sr") from e
 
     out_dir = model_dir(weight_path)
-    tmp_dir = out_dir + "_tmp"
+    # Each process builds the model in its own folder, so installs from GIMP and model_setup.py
+    # at the same time cannot delete each other's files.
+    tmp_dir = f"{out_dir}_tmp_{os.getpid()}"
     shutil.rmtree(tmp_dir, ignore_errors=True)
+    shutil.rmtree(out_dir + "_tmp", ignore_errors=True)  # left by earlier versions
     os.makedirs(tmp_dir)
+    # The download is kept until the model is installed, so a failed install can be retried
+    # without downloading the checkpoint again; Hugging Face also resumes partial downloads.
+    # Its file locks let installs at the same time share it.
+    cache_dir = out_dir + "_download"
 
     try:
-        cache_dir = os.path.join(tmp_dir, "hf_cache")
         total = DOWNLOAD_MB * 2**20
         done = threading.Event()
 
@@ -157,9 +163,14 @@ def convert_model(weight_path, status=_print_status):
 
         with open(os.path.join(tmp_dir, "gigagan_model.json"), "w") as f:
             json.dump({"repo": MODEL_REPO, "style_seed": STYLE_SEED, "config": config}, f)
-        shutil.rmtree(cache_dir, ignore_errors=True)
         shutil.rmtree(out_dir, ignore_errors=True)
-        os.replace(tmp_dir, out_dir)
+        try:
+            os.replace(tmp_dir, out_dir)
+        except OSError:
+            # Another install finished in between; replace its copy.
+            shutil.rmtree(out_dir, ignore_errors=True)
+            os.replace(tmp_dir, out_dir)
+        shutil.rmtree(cache_dir, ignore_errors=True)
         status("GigaGAN model installed.", 1.0)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -241,9 +252,19 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Install the GigaGAN (AuraSR-v2) super resolution model for OpenVINO")
-    parser.add_argument("--weight-path", help="Plugin weights folder (default: from gimp_openvino_config.json)")
+    parser.add_argument("--weight-path", help="Plugin weights folder (default: from gimp_openvino_config.json, "
+                                              "or the weights folder of the models folder)")
+    parser.add_argument("--force", action="store_true", help="convert the model again even if it is installed")
     args = parser.parse_args()
     if args.weight_path is None:
-        from gimpopenvino.plugins.openvino_utils.tools.tools_utils import get_weight_path
-        args.weight_path = get_weight_path()
-    convert_model(args.weight_path)
+        from gimpopenvino.plugins.openvino_utils.tools.tools_utils import base_model_dir, get_weight_path
+        try:
+            args.weight_path = get_weight_path()
+        except FileNotFoundError:
+            # Run from a source checkout, which has no gimp_openvino_config.json: use the
+            # models folder the installer and model_setup.py use.
+            args.weight_path = os.path.join(base_model_dir, "weights")
+    if is_model_converted(args.weight_path) and not args.force:
+        print(f"GigaGAN is already installed in {model_dir(args.weight_path)} (use --force to convert it again).")
+    else:
+        convert_model(args.weight_path)
