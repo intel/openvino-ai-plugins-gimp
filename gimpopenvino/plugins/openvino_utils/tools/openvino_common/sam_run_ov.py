@@ -300,7 +300,8 @@ class SamOV:
             nh, nw = INPUT_SIZE, INPUT_SIZE
         else:
             scale = INPUT_SIZE / max(h, w)
-            nh, nw = int(h * scale + 0.5), int(w * scale + 0.5)
+            # At least one pixel, so very narrow images (1 x 4096, say) still work.
+            nh, nw = max(int(h * scale + 0.5), 1), max(int(w * scale + 0.5), 1)
         resized = cv2.resize(image, (nw, nh), interpolation=cv2.INTER_LINEAR).astype(np.float32)
         resized = (resized - PIXEL_MEAN) / PIXEL_STD
         padded = np.zeros((INPUT_SIZE, INPUT_SIZE, 3), dtype=np.float32)
