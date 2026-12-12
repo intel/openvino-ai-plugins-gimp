@@ -74,6 +74,10 @@ def main():
                     install_details = user_choice_to_model_id[ch]
                     model_id = install_details["id"]
                     if install_details.get("sam"):
+                        # Like sam_ov.py --convert, don't download and convert an installed model again.
+                        if is_sam_model_converted(weight_path, model_id):
+                            print(f"{install_details['name']} is already installed.")
+                            continue
                         try:
                             convert_sam_model(weight_path, model_id)
                         except Exception:
