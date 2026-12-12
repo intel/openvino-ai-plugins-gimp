@@ -239,8 +239,13 @@ class GigaGANOV:
             if progress:
                 progress(min(i + BATCH, len(positions)) / len(positions))
 
-        out = (out / weights)[:, :h * SCALE, :w * SCALE].transpose(1, 2, 0)
-        return (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)
+        # In place: at 4x, each full-size float copy of a large image takes gigabytes.
+        out /= weights
+        del weights
+        np.clip(out, 0, 1, out=out)
+        out *= 255
+        out += 0.5
+        return out[:, :h * SCALE, :w * SCALE].transpose(1, 2, 0).astype(np.uint8)
 
 
 def run(image, weight_path, device="CPU", status=_print_status):
