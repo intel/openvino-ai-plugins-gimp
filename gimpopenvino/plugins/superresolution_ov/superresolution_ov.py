@@ -158,11 +158,12 @@ class SRRunner:
             else:
                 creationflags = 0 # N/A on linux 
   
+            # Nothing reads the worker's output. Pipes that are never read fill up and stop the
+            # worker, which GigaGAN's first run (with download progress) would do.
             subprocess.call([python_path, plugin_path],
                         creationflags=creationflags, 
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
                         )
             data_output = self.load_inference_results(weight_path)
         except Exception as e:

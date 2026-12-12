@@ -35,7 +35,7 @@ def get_sr(img,s, model_name="sr_1033", weight_path=None,device="CPU"):
         out = cv2.resize(out, (0, 0), fx=s / 4, fy=s / 4)
     elif model_name == "gigagan":
         from gigagan_run_ov import run as run_gigagan
-        # GIMP doesn't read this process's output, so don't fill the pipe with download progress.
+        # Nothing reads this process's output, so there is no point reporting progress.
         out = run_gigagan(np.ascontiguousarray(img), weight_path, device, status=lambda *args: None)
         if s != 4:
             out = cv2.resize(out, (0, 0), fx=s / 4, fy=s / 4, interpolation=cv2.INTER_AREA)
