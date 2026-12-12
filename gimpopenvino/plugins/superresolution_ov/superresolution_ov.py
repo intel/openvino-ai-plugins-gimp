@@ -84,7 +84,9 @@ model_name_enum = StringEnum(
 
 
 def gigagan_installed(weight_path):
-    return os.path.isfile(os.path.join(weight_path, "superresolution-ov", "gigagan-aurasr-v2", "gigagan.xml"))
+    # Same check as gigagan_run_ov.is_model_converted, which GIMP's Python cannot import.
+    model_dir = os.path.join(weight_path, "superresolution-ov", "gigagan-aurasr-v2")
+    return all(os.path.isfile(os.path.join(model_dir, f)) for f in ("gigagan.xml", "gigagan.bin"))
 
 
 def confirm_gigagan_download(parent):
