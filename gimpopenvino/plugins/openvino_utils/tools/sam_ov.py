@@ -108,6 +108,8 @@ def main():
     parser.add_argument("--list", action="store_true", help="list the available models and exit")
     parser.add_argument("--status-file", metavar="PATH",
                         help="with --convert, write the progress as JSON to this file (used by the model installer UI)")
+    parser.add_argument("--staging-id", metavar="ID",
+                        help="with --convert, name the folder the model is built in with this ID (used by the model installer UI)")
     parser.add_argument("--work-dir", metavar="PATH",
                         help="folder with the request and image of this run (default: the GIMP-OpenVINO folder)")
     args = parser.parse_args()
@@ -135,9 +137,10 @@ def main():
             try:
                 if args.status_file:
                     convert_model(weight_path, name, status=lambda message, progress=None: write_status(
-                        args.status_file, {"model_name": name, "message": message, "progress": progress}))
+                        args.status_file, {"model_name": name, "message": message, "progress": progress}),
+                        staging_id=args.staging_id)
                 else:
-                    convert_model(weight_path, name)
+                    convert_model(weight_path, name, staging_id=args.staging_id)
                 print(f"Installed {SAM_MODELS[name]['name']}.")
             except Exception as error:
                 traceback.print_exc()

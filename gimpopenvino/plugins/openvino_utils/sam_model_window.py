@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -41,6 +42,14 @@ def installed_sam_models(weight_path):
     """Installed models as an ordered list of (model name, display name)."""
     return [(name, model["name"]) for name, model in load_sam_catalog().items()
             if is_sam_model_installed(weight_path, name)]
+
+
+def _remove_file(path):
+    """Remove a file if it is there; a leftover status or log file is not worth an error."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def _format_size(megabytes):
@@ -148,12 +157,14 @@ class SamModelDialog(Gtk.Dialog):
         if self._current is not None or not self._queue:
             return
         name = self._queue.pop(0)
-        status_file = os.path.join(self._work_dir, f"sam_install_{name}.json")
-        log_path = os.path.join(self._work_dir, f"sam_install_{name}.log")
-        if os.path.isfile(status_file):
-            os.remove(status_file)
-        command = [self._python_path, os.path.join(TOOLS_DIR, "sam_ov.py"),
-                   "--convert", name, "--force", "--status-file", status_file]
+        # Each install's files are named with its own ID, so installs of the same model from two
+        # Image Segmentation dialogs do not share them. The converter's process ID would not do:
+        # on Windows a virtual environment's python.exe runs Python in a child process.
+        install_id = uuid.uuid4().hex[:12]
+        status_file = os.path.join(self._work_dir, f"sam_install_{name}_{install_id}.json")
+        log_path = os.path.join(self._work_dir, f"sam_install_{name}_{install_id}.log")
+        command = [self._python_path, os.path.join(TOOLS_DIR, "sam_ov.py"), "--convert", name, "--force",
+                   "--status-file", status_file, "--staging-id", install_id]
         creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         try:
             with open(log_path, "w") as log_file:
@@ -164,7 +175,8 @@ class SamModelDialog(Gtk.Dialog):
             self._show_error(name, str(error), "")
             self._start_next()
             return
-        self._current = {"name": name, "process": process, "status_file": status_file, "log": log_path}
+        self._current = {"name": name, "process": process, "status_file": status_file, "log": log_path,
+                         "install_id": install_id}
         self._rows[name]["progress"].set_text("Starting...")
         if self._poll_id is None:
             self._poll_id = GLib.timeout_add(250, self._poll)
@@ -208,11 +220,10 @@ class SamModelDialog(Gtk.Dialog):
                 error = json.load(file).get("error")
         except (OSError, ValueError):
             pass
-        if os.path.isfile(current["status_file"]):
-            os.remove(current["status_file"])
+        _remove_file(current["status_file"])
         self._show_idle_row(name)
         if current["process"].returncode == 0 and is_sam_model_installed(self._weight_path, name):
-            os.remove(current["log"])
+            _remove_file(current["log"])
             self._on_change()
             return
         try:
@@ -248,12 +259,11 @@ class SamModelDialog(Gtk.Dialog):
         except subprocess.TimeoutExpired:
             current["process"].kill()
             current["process"].wait()
-        # The converter stages the model in a folder named after its process ID (see sam_run_ov.staging_dir).
-        staging = f"{sam_model_dir(self._weight_path, current['name'])}_tmp_{current['process'].pid}"
+        # The converter builds the model in a folder named with the install's ID (see sam_run_ov.staging_dir).
+        staging = f"{sam_model_dir(self._weight_path, current['name'])}_tmp_{current['install_id']}"
         shutil.rmtree(staging, ignore_errors=True)
-        for path in (current["status_file"], current["log"]):
-            if os.path.isfile(path):
-                os.remove(path)
+        _remove_file(current["status_file"])
+        _remove_file(current["log"])
         self._start_next()
 
     def _cancel_all(self):

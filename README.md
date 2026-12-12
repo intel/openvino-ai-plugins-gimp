@@ -138,7 +138,7 @@ The very first time you do "Load Models", it may take a few minutes. Subsequent 
 - In GIMP: click the **Model** button in the Image Segmentation dialog. The model installer lists every model with its download size; click **Install** to download and convert a model (with a progress bar and **Cancel**) or **Remove** to delete one. Installs run one at a time and further installs wait in a queue. The installer opens in its own window, so you can keep using the Image Segmentation dialog while models install; the **Model** list updates as soon as a model is installed or removed. Closing the installer, or the Image Segmentation dialog, asks before stopping a running install. If no model is installed yet, the installer opens by itself when you start the plugin.
 - While installing the plugins: the model setup that `install.sh -i` / `install.bat -i` starts (or `model_setup.py` later, see the install guides) lists the "Image Segmentation" models in the same menu as the Image Generation models.
 
-Each model is downloaded from Hugging Face and converted to OpenVINO™ into `weights/sam-ov` in the models folder, which takes a few minutes and several GB of memory for the larger models. If an install fails, the installer shows the error and keeps its log (`sam_install_<model>.log`) in the models folder. Available models:
+Each model is downloaded from Hugging Face and converted to OpenVINO™ into `weights/sam-ov` in the models folder, which takes a few minutes and several GB of memory for the larger models. If an install fails, the installer shows the error and keeps its log (`sam_install_<model>_<id>.log`) in the models folder. Available models:
 
 | Model | Notes |
 | --- | --- |

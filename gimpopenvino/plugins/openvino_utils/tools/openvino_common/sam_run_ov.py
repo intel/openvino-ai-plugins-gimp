@@ -48,10 +48,14 @@ def model_dir(weight_path, model_name):
     return os.path.join(weight_path, "sam-ov", model_name)
 
 
-def staging_dir(weight_path, model_name, pid=None):
-    """Where a conversion process builds the model. Each process has its own, so installs of the
-    same model from GIMP and from model_setup.py at the same time cannot delete each other's files."""
-    return f"{model_dir(weight_path, model_name)}_tmp_{os.getpid() if pid is None else pid}"
+def staging_dir(weight_path, model_name, staging_id=None):
+    """
+    Where an install builds the model. Each install has its own, so installs of the same model from
+    GIMP and from model_setup.py at the same time cannot delete each other's files. The model
+    installer window passes its own ID, so it can remove the folder when an install is cancelled;
+    the default is the process ID.
+    """
+    return f"{model_dir(weight_path, model_name)}_tmp_{os.getpid() if staging_id is None else staging_id}"
 
 
 def is_model_converted(weight_path, model_name):
@@ -86,7 +90,7 @@ def _folder_size(path):
     return total
 
 
-def convert_model(weight_path, model_name, status=_print_status):
+def convert_model(weight_path, model_name, status=_print_status, staging_id=None):
     """Download a SAM / SAM 2 checkpoint from Hugging Face and convert it to OpenVINO IR."""
     import torch
     from huggingface_hub import snapshot_download
@@ -96,7 +100,7 @@ def convert_model(weight_path, model_name, status=_print_status):
     repo = SAM_MODELS[model_name]["repo"]
     sam2 = SAM_MODELS[model_name]["arch"] == "sam2"
     out_dir = model_dir(weight_path, model_name)
-    tmp_dir = staging_dir(weight_path, model_name)
+    tmp_dir = staging_dir(weight_path, model_name, staging_id)
     shutil.rmtree(tmp_dir, ignore_errors=True)
     shutil.rmtree(out_dir + "_tmp", ignore_errors=True)  # left by earlier versions
     os.makedirs(tmp_dir)
