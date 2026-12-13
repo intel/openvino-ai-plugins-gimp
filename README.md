@@ -122,10 +122,32 @@ The very first time you do "Load Models", it may take a few minutes. Subsequent 
 ![FastSD plugin screenshot](gifs/fastsd-plugin.png)
 
 FastSD is a faster version of stable diffusion based on Latent Consistency Models and Adversarial Diffusion Distillation. It Supports CPU/GPU/NPU faster inference using OpenVINO.
-- FastSD models can be edited by using the FastSD Model Manager
+- FastSD models can be edited by using the FastSD Model Manager, see [Using a custom FastSD model](#using-a-custom-fastsd-model)
 - ⚠️ Models are downloaded at runtime, the first time the model is used, hence the initial generation may take some time. Subsequent image generation will be more performant.
 
 Note: For NPU usage please use the `rupeshs/sd15-lcm-square-openvino-int8` model.
+
+#### Using a custom FastSD model
+Besides the default models, you can add your own model, either from Hugging Face or from a folder on your computer.
+
+1. Open the plugin from Layer -> OpenVINO-AI-Plugins -> FastSD
+2. Click "Edit", next to the model drop down list, to open the FastSD Model Manager
+3. Enter one of the following and click "Add"
+    * A Hugging Face model ID, for example `your-username/LCM-dreamshaper-7-openvino`
+    * The full path of a local model folder, for example `E:\models\juggernaut-sdxl_lightning-lcm-ov` or `/home/user/models/juggernaut-sdxl_lightning-lcm-ov`. Enter the path without quotes or a trailing slash.
+
+    ![FastSD Model Manager](gifs/fastsd-model-manager.png)
+
+4. Click "Close", then reopen the FastSD plugin when prompted
+5. Choose your model and device from the drop down lists and click "Load". Wait for it to complete.
+6. Enter a prompt, set the number of inference steps and a guidance scale of 1.0, and click "Generate"
+
+To remove a model from the list click "Delete" next to it. This does not delete the model files. "Reset" restores the default list. On Windows, running `install.bat` again also restores the default list.
+
+**Model requirements**
+- Only Stable Diffusion 1.5 and SDXL custom models with LCM merged are supported.
+- Models must be in OpenVINO format. Use [lcm-openvino-converter](https://github.com/rupeshs/lcm-openvino-converter) to merge LCM and convert your model.
+- For SDXL models, the model folder name must contain `xl`, for example `my-sdxl-lcm-ov`.
 
 
 # Acknowledgements
