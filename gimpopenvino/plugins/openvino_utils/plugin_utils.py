@@ -42,7 +42,8 @@ def show_dialog(message, title, icon="logo", image_paths=None):
     label.show()
     dialog.show()
     dialog.run()
-    return
+    # GimpUi.Dialog is not destroyed by its buttons or its close button, so close it here.
+    dialog.destroy()
 
 
 def save_image(image, drawable, file_path):

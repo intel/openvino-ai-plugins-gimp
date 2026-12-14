@@ -116,10 +116,10 @@ Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.
     This step will take time for downloading necessary packages. It creates the Python virtual environment `gimpenv3` in `C:\Users\Public\GIMP` (next to the cloned repo), installs the required packages and copies the plugins into GIMP's plugin folder. From PowerShell, run `openvino-ai-plugins-gimp\install.ps1` instead; it takes the same options.
 
     The script detects the installed GIMP version (including the Microsoft Store version) and copies the plugins into that version's plugin folder, e.g. `%APPDATA%\GIMP\3.2\plug-ins` for GIMP 3.2. If it can't find GIMP, it assumes 3.2. Options:
-    - `-i` (or `--install_models`): also start the interactive model downloader so you can pick models for **Image Generation**.
+    - `-i` (or `--install_models`): also start the interactive model downloader so you can pick models for **Image Generation** and **Image Segmentation**.
     - `--gimp-version X.Y` (e.g. `--gimp-version 3.0`): install for a specific GIMP version. Run the script once per version to install for several versions side by side.
 
-    The Semantic Segmentation and Super Resolution models are included with the plugins. FastSD downloads its models the first time you use them.
+    The Super Resolution models are included with the plugins. FastSD downloads its models the first time you use them. Image Segmentation models are not bundled, and the Image Segmentation dialog only lists installed models: pick them in the `-i` model setup, or install them later with the **Model** button in the Image Segmentation dialog (see [Downloading more models later](#downloading-more-models-later)).
 
     > __Important__:
     > The plugins record the location of `gimpenv3`. Don't move or rename `gimpenv3` or the repo after installing. If you do, run `install.bat` again from the folder that contains the repo.
@@ -127,10 +127,10 @@ Please download [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.
 - After creating python environment, gimpenv3, and downloaded necessary packages, you can now launch GIMP application. See the [Usage Guide](GIMP_ImageGeneration_Usage.md) for Running Image Generation example.
 
 ### Verify Installation
-Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Semantic Segmentation, Super Resolution, Image Generation and FastSD.
+Open or create an image. **Layer → OpenVINO-AI-Plugins** should list Image Segmentation, Super Resolution, Image Generation and FastSD.
 
 If the menu is missing:
-* Check that the plugins are in `%APPDATA%\GIMP\<version>\plug-ins` for your GIMP version, e.g. `%APPDATA%\GIMP\3.2\plug-ins` (folders `semseg_ov`, `superresolution_ov`, `stable_diffusion_ov`, `fastsd_ov` and `openvino_utils`). **Help → About GIMP** shows your GIMP version.
+* Check that the plugins are in `%APPDATA%\GIMP\<version>\plug-ins` for your GIMP version, e.g. `%APPDATA%\GIMP\3.2\plug-ins` (folders `sam_ov`, `superresolution_ov`, `stable_diffusion_ov`, `fastsd_ov` and `openvino_utils`). **Help → About GIMP** shows your GIMP version.
 * If the install script installed for the wrong version, run it again with `--gimp-version X.Y`.
 
 To check which devices OpenVINO can use:
@@ -144,7 +144,9 @@ You can install models for **Image Generation** at any time from the **Model** b
 ```sh
 C:\Users\Public\GIMP\gimpenv3\Scripts\python.exe C:\Users\Public\GIMP\openvino-ai-plugins-gimp\model_setup.py
 ```
-Both offer the same models, including [FLUX](./GIMP_ImageGeneration_Usage.md#flux-text-to-image-models) and [Qwen-Image and Z-Image-Turbo](./GIMP_ImageGeneration_Usage.md#qwen-image-and-z-image-turbo).
+Both offer the same Image Generation models, including [FLUX](./GIMP_ImageGeneration_Usage.md#flux-text-to-image-models) and [Qwen-Image and Z-Image-Turbo](./GIMP_ImageGeneration_Usage.md#qwen-image-and-z-image-turbo).
+
+Install models for **Image Segmentation** with the **Model** button in the Image Segmentation dialog, or with the console model downloader, where they are the entries named "Image Segmentation: ...". The Image Generation **Model** window does not list them. See [Image Segmentation](../README.md#openvino-image-segmentation-plugin) for the available models.
 
 Models are stored in `%USERPROFILE%\openvino-ai-plugins-gimp\weights`, separate from the cloned repo, and are kept when you update or reinstall the plugins. To change the model base directory, set `GIMP_OPENVINO_MODELS_PATH` before installing and keep it set when running the downloader or starting GIMP.
 
@@ -164,14 +166,14 @@ git pull
 cd C:\Users\Public\GIMP
 openvino-ai-plugins-gimp\install.bat
 ```
-Models you already downloaded are kept. Also run `install.bat` again after upgrading GIMP to a new minor version (e.g. 3.0 to 3.2), so the plugins are copied to the new version's plugin folder.
+Models you already downloaded are kept. When updating from a version with the old **Semantic Segmentation** plugin, `install.bat` removes that plugin (`semseg_ov`) and its models (`weights\semseg-ov`); use **Image Segmentation** instead and install its models with `install.bat -i` or `model_setup.py`. Also run `install.bat` again after upgrading GIMP to a new minor version (e.g. 3.0 to 3.2), so the plugins are copied to the new version's plugin folder.
 
 ### Uninstalling
 Run these in a command prompt, with `GIMP_VER` set to the GIMP version the plugins were installed for:
 ```sh
 set GIMP_VER=3.2
-for %d in (openvino_utils semseg_ov stable_diffusion_ov superresolution_ov fastsd_ov) do rmdir /s /q "%APPDATA%\GIMP\%GIMP_VER%\plug-ins\%d"
+for %d in (openvino_utils sam_ov stable_diffusion_ov superresolution_ov fastsd_ov) do rmdir /s /q "%APPDATA%\GIMP\%GIMP_VER%\plug-ins\%d"
 rmdir /s /q C:\Users\Public\GIMP\gimpenv3
 rmdir /s /q "%USERPROFILE%\openvino-ai-plugins-gimp"
 ```
-The last command deletes the downloaded models, not the cloned repo. If you set `GIMP_OPENVINO_MODELS_PATH`, delete that folder instead. To remove the repo too, also run `rmdir /s /q C:\Users\Public\GIMP\openvino-ai-plugins-gimp`.
+If the plugins were installed before Image Segmentation replaced Semantic Segmentation, also run `rmdir /s /q "%APPDATA%\GIMP\%GIMP_VER%\plug-ins\semseg_ov"`. The last command deletes the downloaded models, not the cloned repo. If you set `GIMP_OPENVINO_MODELS_PATH`, delete that folder instead. To remove the repo too, also run `rmdir /s /q C:\Users\Public\GIMP\openvino-ai-plugins-gimp`.

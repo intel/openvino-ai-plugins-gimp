@@ -35,6 +35,18 @@ class NPUArchitecture(Enum):
         return self.as_int() >= other.as_int()
 
 
+# Base model folders installed by older versions that are no longer used.
+OBSOLETE_BASE_MODELS = ["semseg-ov"]
+
+
+def remove_obsolete_base_models(base_model_dir):
+    for model_name in OBSOLETE_BASE_MODELS:
+        model_path = os.path.join(base_model_dir, model_name)
+        if os.path.isdir(model_path):
+            print(f"Removing obsolete {model_name} from {base_model_dir}")
+            shutil.rmtree(model_path, ignore_errors=True)
+
+
 def install_base_models(base_model_dir, repo_weights_dir):
     for folder in os.scandir(repo_weights_dir):
         model_name = os.path.basename(folder)
@@ -159,6 +171,7 @@ def complete_install(repo_weights_dir=None):
     # Create the weights directory if it doesn't exist
     weight_path = os.path.join(install_location, "weights")
     os.makedirs(weight_path, exist_ok=True)
+    remove_obsolete_base_models(weight_path)
 
     plugin_version = "Unknown"
     # Install base models from a repo and get the plugin version number.
@@ -196,7 +209,7 @@ def complete_install(repo_weights_dir=None):
         scripts = [
             "plugins/superresolution_ov/superresolution_ov.py",
             "plugins/stable_diffusion_ov/stable_diffusion_ov.py",
-            "plugins/semseg_ov/semseg_ov.py",
+            "plugins/sam_ov/sam_ov.py",
             "plugins/fastsd_ov/fastsd_ov.py",
         ]
         for script in scripts:
