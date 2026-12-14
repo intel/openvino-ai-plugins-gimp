@@ -38,6 +38,8 @@ from chat_actions_schema import (
     infer_power_mode,
     infer_guidance,
     infer_height,
+    infer_inpaint_model,
+    inpaint_model_note,
     infer_num_images,
     infer_scale,
     requested_scale,
@@ -68,6 +70,7 @@ from chat_actions_schema import (
 USER_SETTING_EXTRACTORS = (
     ("power_mode", infer_power_mode),
     ("model", infer_sd_model),
+    ("inpaint_model", infer_inpaint_model),  # per request: the sticky 'model' only knows text-to-image models
     ("steps", infer_steps),
     ("guidance", infer_guidance),
     ("seed", infer_seed),
@@ -116,8 +119,9 @@ CLARIFY_TEXT = (
     "'upscale this 2x' or 'segment this image'."
 )
 HELP_TEXT = (
-    "I can generate images with Stable Diffusion, upscale the target image, segment it, or install a model. "
-    "For example: 'generate a green car', 'upscale this 2x', 'segment this image' or 'install sdxl turbo'."
+    "I can generate images with Stable Diffusion, redraw a selected area (inpainting), upscale the target image, "
+    "segment it, or install a model. For example: 'generate a green car', 'inpaint the selection with a red door' "
+    "(select an area first), 'upscale this 2x', 'segment this image' or 'install sdxl turbo'."
 )
 INSTALL_HINT_TEXT = "Tell me which model to install, for example 'install sdxl turbo' or 'install SlimSAM'."
 
@@ -166,7 +170,7 @@ def ordered_action(expected, text):
     """The action the user's words clearly order, built from those words without the model."""
     if expected == "install_model":
         return {"type": "action", "action": expected, "params": {"model": install_target(text)}}
-    if expected == "generate_image":
+    if expected in ("generate_image", "inpaint"):
         return {"type": "action", "action": expected, "params": fill_defaults(expected, {"prompt": text})}
     scale = infer_scale(text) if expected == "super_resolution" else None
     params = {"scale": scale} if scale else {}
@@ -196,7 +200,7 @@ def _resolve_conflict(result, text, retry=None, ask=None):
         return answer_as_question(text, ask)
     if result.get("type") == "reply" and not (result.get("text") or "").strip():
         # The model said nothing: do what the user's words clearly order, else answer or ask them to rephrase.
-        ordered = detect_conflict(None, text)
+        ordered = None if is_help_question(text) else detect_conflict(None, text)
         if ordered and (ordered != "install_model" or install_target(text)):
             return ordered_action(ordered, text)
         if ordered:
@@ -239,6 +243,9 @@ def attach_notes(result, text):
             if wanted:
                 result.setdefault("params", {})["model"] = wanted  # the user's own words, not the LLM's paraphrase
         notes = unsupported_setting_notes(text)
+        inpaint_note = inpaint_model_note(result.get("action"), text)
+        if inpaint_note:
+            notes.append(inpaint_note)
         asked = requested_scale(text) if result.get("action") == "super_resolution" else None
         if asked is not None and asked > 4:
             result.setdefault("params", {})["scale"] = 4

@@ -140,7 +140,25 @@ _CONTROLNET_MODELS = {
         "Stable Diffusion 1.5 [Controlnet Reference-Only] [FP16]", ["stable-diffusion-ov", "controlnet-referenceonly"]
     ),
 }
-PLUGIN_ONLY_NOTE = "not usable from chat because they need a mask layer or a control image; use Layer > OpenVINO-AI-Plugins > Image Generation"
+# Every inpainting model in the catalog works from chat: the selection is the mask. Wording for models nobody wrote an
+# alias for comes from their display name or id, as for the text-to-image models.
+_INPAINT_ALIASES = {
+    "sd_1.5_inpainting": r"\b(?:sd|stable[\s-]*diffusion)[\s_-]*1\.?5[\s_-]*inpaint\w*",
+    "sdxl_inpainting": r"\b(?:sdxl|sd[\s-]*xl|stable[\s-]*diffusion[\s-]*xl)[\s_-]*inpaint\w*",
+    "flux_1_fill_dev": r"\bflux(?:[\s._-]*1)?[\s_-]*fill(?:[\s_-]*dev)?\b",
+}
+INPAINT_MODELS = {
+    model_id: _catalog_spec(
+        entry,
+        family=None,
+        aliases=_INPAINT_ALIASES.get(model_id) or _catalog_alias(model_id, entry),
+        subdir=["stable-diffusion-ov", *entry.get("path", model_id).split("/")],
+    )
+    for model_id, entry in genai_models.CATALOG.items()
+    if entry.get("kind") == "inpainting"
+}
+CHAT_INPAINT_MODELS = tuple(INPAINT_MODELS)
+PLUGIN_ONLY_NOTE = "not usable from chat because they need a control image; use Layer > OpenVINO-AI-Plugins > Image Generation"
 
 # Text-to-image exports the user added themselves, found under the weights folder like the dialog does.
 _LOCAL_SD_MODELS = {}
@@ -202,7 +220,7 @@ def refresh_local_sd_models(weight_path, force=False):
 
 
 def sd_model_spec(model_id):
-    return SD_MODELS.get(model_id) or _LOCAL_SD_MODELS.get(model_id)
+    return SD_MODELS.get(model_id) or _LOCAL_SD_MODELS.get(model_id) or INPAINT_MODELS.get(model_id)
 
 
 def sd_model_name(model_id):
@@ -213,6 +231,9 @@ def sd_model_name(model_id):
 def infer_sd_model(text):
     """SD model id the user explicitly named in `text`, or None. Their own models are checked first."""
     lowered = (text or "").lower()
+    if infer_inpaint_model(lowered):
+        # 'flux fill' or 'sdxl inpainting' names an inpainting model, not the text-to-image model sharing its first word.
+        return None
     for model_id, spec in _LOCAL_SD_MODELS.items():
         if spec["pattern"] and re.search(spec["pattern"], lowered):
             return model_id
@@ -238,6 +259,17 @@ def _genai_export_present(weight_path, model_id):
     except (OSError, ValueError):
         return False
     return (path / "model_index.json").is_file() and genai_models.has_openvino_components(path)
+
+
+def installed_inpaint_models(weight_path):
+    """Installed inpainting model ids, in catalog order (the first is the default)."""
+    return [m for m in CHAT_INPAINT_MODELS if _genai_export_present(weight_path, m)]
+
+
+def infer_inpaint_model(text):
+    """Inpainting model id the user explicitly named, or None."""
+    lowered = (text or "").lower()
+    return next((m for m, spec in INPAINT_MODELS.items() if re.search(spec["aliases"], lowered)), None)
 
 
 def installed_sd_models(weight_path):
@@ -515,6 +547,44 @@ ACTIONS = {
             **_SD_SETTINGS_PARAMS,
         },
     },
+    "inpaint": {
+        "description": (
+            "Redraw only the area the user has selected in their image (the current selection) with Stable "
+            "Diffusion inpainting, guided by a text prompt. Use this when the user asks to inpaint, or to "
+            "replace, fill, remove or change the selection or the selected area, e.g. 'inpaint the selection "
+            "with a red door'. The rest of the image stays as it is."
+        ),
+        "params": {
+            "prompt": {
+                "type": "string",
+                "required": True,
+                "description": "What the selected area should show, in the user's own words, e.g. 'a red door'.",
+            },
+            "negative_prompt": {
+                "type": "string",
+                "required": False,
+                "default": "",
+                "description": "Things to avoid in the new content.",
+            },
+            "strength": {
+                "type": "number",
+                "required": False,
+                "default": 1.0,
+                "minimum": 0.0,
+                "maximum": 1.0,
+                "description": "How strongly to change the selected area (0-1). Only set if the user states one.",
+            },
+            "inpaint_model": {
+                "type": "string",
+                "required": False,
+                "enum": list(INPAINT_MODELS),
+                "description": "Only set if the user names an inpainting model.",
+            },
+            **{k: v for k, v in _SD_SETTINGS_PARAMS.items() if k != "num_images"},
+            # FLUX Fill takes guidance up to 50; the model's own limit is applied when the action runs.
+            "guidance": {**_SD_SETTINGS_PARAMS["guidance"], "maximum": 50.0},
+        },
+    },
     "super_resolution": {
         "description": "Upscale / enhance the resolution of the currently active layer.",
         "params": {
@@ -701,6 +771,7 @@ _ACTION_WORDS = {
     "generate_image": r"\b(generate|draw|paint|render|imagine)\b|\bcreate\s+(an?\s+)?(new\s+)?(image|picture|photo|art|illustration)\b",
     "super_resolution": r"\bup[\s-]?scal|\bupsampl|super[\s-]*resolution|\benlarge\b|\bhigher[\s-]*res|\benhance\s+(the\s+)?(image\s+)?resolution",
     "segment": r"\bsegment",
+    "inpaint": r"\binpaint",
     # Only an order that opens with the verb; 'draw a download button' must stay an image request.
     "install_model": _ORDER_OPENING + r"(?:install|download)\b",
 }
@@ -709,6 +780,7 @@ _ACTION_FAMILY = {
     "img2img": "generate_image",
     "super_resolution": "super_resolution",
     "segment": "segment",
+    "inpaint": "inpaint",
     "install_model": "install_model",
 }
 
@@ -843,11 +915,18 @@ def is_polite_request(text):
     return bool(re.search(_POLITE_REQUEST, (text or "").lower()))
 
 
+# Asking what something is or how it works is never an order, even when it names an action ('what is inpainting?').
+_EXPLAIN_QUESTION = r"^\s*(?:what\s+is|what's|what\s+are|what\s+does|how\s+(?:does|do)\b.*\bwork|tell\s+me\s+about)\b"
+
+
 def is_help_question(text):
-    """A question that names no action (e.g. 'what can you do?'); it should get a reply, not an action."""
+    """A question that names no action (e.g. 'what can you do?'), or asks what an action is; it should get a reply,
+    not an action."""
     lowered = (text or "").lower()
     if is_polite_request(lowered):
         return False  # 'could you make this bigger?' is a request
+    if re.search(_EXPLAIN_QUESTION, lowered):
+        return True
     return bool(re.search(_QUESTION, lowered)) and not any(re.search(p, lowered) for p in _ACTION_WORDS.values())
 
 
@@ -982,17 +1061,17 @@ def sam_prompts(selection_bounds, image_size, paths):
 
 
 def plugin_only_sd_models(weight_path):
-    """(name, installed) for the inpainting and ControlNet models the Image Generation dialog has and chat can't use."""
+    """(name, installed) for the ControlNet models the Image Generation dialog has and chat can't use."""
     found = [
-        (entry["name"], _genai_export_present(weight_path, model_id))
-        for model_id, entry in genai_models.CATALOG.items()
-        if entry.get("kind") == "inpainting"
-    ]
-    found += [
         (name, os.path.isfile(os.path.join(weight_path, *subdir, "install_info.json")))
         for name, subdir in _CONTROLNET_MODELS.values()
     ]
     return found
+
+
+def chat_inpaint_models(weight_path):
+    """(name, installed) for the inpainting models chat can use through the 'inpaint' action."""
+    return [(sd_model_name(m), _genai_export_present(weight_path, m)) for m in CHAT_INPAINT_MODELS]
 
 
 def installed_models_context(weight_path):
@@ -1008,6 +1087,9 @@ def installed_models_context(weight_path):
     plugin_only = ", ".join(
         f"{name} ({'installed' if present else 'not installed'})" for name, present in plugin_only_sd_models(weight_path)
     )
+    inpaint = ", ".join(
+        f"{name} ({'installed' if present else 'not installed'})" for name, present in chat_inpaint_models(weight_path)
+    )
     installed_seg = installed_seg_models(weight_path)
     downloadable = ", ".join(m for m in SEG_MODELS if m not in installed_seg)
     if installed_seg:
@@ -1022,7 +1104,8 @@ def installed_models_context(weight_path):
     return (
         "Models installed on this computer (answer questions about installed models from this list only):\n"
         f"- Stable Diffusion: {sd}\n"
-        f"- Inpainting and ControlNet ({PLUGIN_ONLY_NOTE}): {plugin_only}\n"
+        f"- Inpainting from chat (the user selects an area and says 'inpaint the selection with ...'): {inpaint}\n"
+        f"- ControlNet models ({PLUGIN_ONLY_NOTE}): {plugin_only}\n"
         f"- Super Resolution: {sr}. {_sr_choice_text(installed_sr)}\n"
         f"- Image Segmentation: {seg}"
     )
@@ -1079,10 +1162,13 @@ def uninstalled_sd_models(installed):
     ]
 
 
-def format_installed_models(installed, loaded=None, power_mode_ids=(), uninstalled_only=False, plugin_only=()):
+def format_installed_models(
+    installed, loaded=None, power_mode_ids=(), uninstalled_only=False, plugin_only=(), inpaint=()
+):
     """Plain-text answer for Stable Diffusion models (`loaded` and `power_mode_ids` are model ids): what is
     installed and, below it, what can be installed. With `uninstalled_only` just the second part. `plugin_only`
-    is (name, installed) pairs for models the Image Generation dialog has but chat can't use."""
+    is (name, installed) pairs for models the Image Generation dialog has but chat can't use; `inpaint` is
+    (name, installed) pairs for the inpainting models chat can use on the current selection."""
     lines = []
     if not uninstalled_only:
         if not installed:
@@ -1108,6 +1194,14 @@ def format_installed_models(installed, loaded=None, power_mode_ids=(), uninstall
         lines.append("To download one, say 'install' followed by its name.")
     elif uninstalled_only:
         lines.append("Every Stable Diffusion model AI Chat can use is already installed.")
+    if inpaint and not uninstalled_only:
+        lines.append("")
+        lines.append("For inpainting, select an area and say 'inpaint the selection with ...':")
+        lines.extend(
+            f"- {name} ({'installed' if present else 'not installed'})" for name, present in inpaint
+        )
+        if not all(present for _name, present in inpaint):
+            lines.append("To download one, say 'install' followed by its name.")
     if plugin_only and not uninstalled_only:
         lines.append("")
         lines.append(f"Also available, but {PLUGIN_ONLY_NOTE}:")
@@ -1251,11 +1345,22 @@ _UNSUPPORTED_SETTINGS = (
         r"\b(on|using|with)\s+(the\s+)?(gpu|npu|cpu)\b",
     ),
     (
-        "Note: chat can't use ControlNet or inpainting (they need a control image or a mask layer), so this is a plain "
-        "text-to-image request. Use Layer > OpenVINO-AI-Plugins > Image Generation for those.",
-        r"\bcontrol[\s-]*nets?\b|\binpaint",
+        "Note: chat can't use ControlNet (it needs a control image), so this is a plain text-to-image request. "
+        "Use Layer > OpenVINO-AI-Plugins > Image Generation for that.",
+        r"\bcontrol[\s-]*nets?\b",
     ),
 )
+
+
+def inpaint_model_note(action, text):
+    """A note when a normal image request names an inpainting model, which can't draw a new image."""
+    model = infer_inpaint_model(text) if action in ("generate_image", "img2img") else None
+    if model is None:
+        return None
+    return (
+        f"Note: {sd_model_name(model)} is an inpainting model, so it can't draw a new image. "
+        "To use it, select an area first and say 'inpaint the selection with ...'."
+    )
 
 
 def unsupported_setting_notes(text):
@@ -1349,6 +1454,13 @@ def describe_action(action_name, params):
         text = f"Generate a new image: \"{params.get('prompt', '')}\""
     elif action_name == "img2img":
         text = f"Transform the target layer (strength {params.get('strength')}): \"{params.get('prompt', '')}\""
+    elif action_name == "inpaint":
+        text = (
+            f"Inpaint the selected area (the selection is the mask, strength "
+            f"{params.get('strength', 1.0):g}): \"{params.get('prompt', '')}\""
+        )
+        if params.get("inpaint_model"):
+            text += f" with {sd_model_name(params['inpaint_model'])}"
     elif action_name == "super_resolution":
         text = f"Super resolution x{params.get('scale')} with {params.get('sr_model', CHAT_SR_MODEL)}"
     elif action_name == "segment":

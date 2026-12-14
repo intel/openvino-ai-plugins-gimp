@@ -30,9 +30,12 @@ from gi.repository import Gimp, Gio
 from plugin_utils import save_image
 from tools import model_install_client as install_client
 from tools.chat_actions_schema import (
+    INPAINT_MODELS,
     default_seg_model,
     fit_sd_size,
+    chat_inpaint_models,
     format_installed_models,
+    installed_inpaint_models,
     installed_sd_models,
     installed_seg_models,
     installed_sr_models,
@@ -114,13 +117,14 @@ def _load_png(path):
     return loaded, loaded.get_layers()[0]
 
 
-def _add_layer(target_image, source_layer, name, opacity=None):
+def _add_layer(target_image, source_layer, name, opacity=None, position=-1):
+    """position -1 puts the layer above the selected one; 0 puts it on top of the whole stack."""
     copy = Gimp.Layer.new_from_drawable(source_layer, target_image)
     copy.set_name(name)
     copy.set_mode(Gimp.LayerMode.NORMAL_LEGACY)
     if opacity is not None:
         copy.set_opacity(opacity)
-    target_image.insert_layer(copy, None, -1)
+    target_image.insert_layer(copy, None, position)
 
 
 def _open_as_new_image(path, layer_name):
@@ -132,11 +136,11 @@ def _open_as_new_image(path, layer_name):
     Gimp.displays_flush()
 
 
-def _add_png_as_layer(image, path, layer_name, opacity=None):
+def _add_png_as_layer(image, path, layer_name, opacity=None, position=-1):
     loaded, layer = _load_png(path)
     image.undo_group_start()
     try:
-        _add_layer(image, layer, layer_name, opacity)
+        _add_layer(image, layer, layer_name, opacity, position)
     finally:
         image.undo_group_end()
     loaded.delete()
@@ -159,6 +163,18 @@ def _select_from_png(image, path, layer_name):
         image.undo_group_end()
     loaded.delete()
     Gimp.displays_flush()
+
+
+def _export_selection_mask(image, path):
+    """Write the selection as a black and white PNG the size of the image (white = the area to redraw).
+    The image, its layers and its selection are left as they are."""
+    mask_image = Gimp.Image.new(image.get_width(), image.get_height(), Gimp.ImageBaseType.RGB)
+    try:
+        mask_layer = Gimp.Layer.new_from_drawable(image.get_selection(), mask_image)
+        mask_image.insert_layer(mask_layer, None, 0)
+        save_image(mask_image, mask_layer, path)
+    finally:
+        mask_image.delete()
 
 
 def _selection_prompts(image):
@@ -191,8 +207,9 @@ def _fastsd_models():
 
 
 def _sd_model_usable(model, img2img):
-    # FastSD reads a different option file; inpainting/controlnet need masks/control images.
-    if not model or model in _fastsd_models() or "inpainting" in model or "controlnet" in model:
+    # FastSD reads a different option file; inpainting/controlnet need masks/control images. Inpainting models are
+    # known by their catalog kind: 'flux_1_fill_dev' has no 'inpainting' in its name but is one.
+    if not model or model in _fastsd_models() or model in INPAINT_MODELS or "inpainting" in model or "controlnet" in model:
         return False
     return sd_supports_img2img(model) if img2img else True
 
@@ -226,7 +243,12 @@ def installed_models_reply(config_path_output, uninstalled_only=False):
     loaded = (_sd_query(b"model_name", timeout=0.3) or "").strip().lower() or None
     power_ids = [m for m in installed if _power_modes_supported(m, config_path_output)]
     return format_installed_models(
-        installed, loaded, power_ids, uninstalled_only, plugin_only_sd_models(config_path_output["weight_path"])
+        installed,
+        loaded,
+        power_ids,
+        uninstalled_only,
+        plugin_only_sd_models(config_path_output["weight_path"]),
+        chat_inpaint_models(config_path_output["weight_path"]),
     )
 
 
@@ -281,25 +303,37 @@ def _launch_sd_server(ctx, model, power_mode, progress, size=None):
 
 
 class _SDJob:
-    def __init__(self, ctx, params, img2img):
+    def __init__(self, ctx, params, img2img, inpaint=False):
         self.ctx = ctx
         self.params = params
         self.img2img = img2img
+        self.inpaint = inpaint
         self.init_path = ctx.path("chat_init_image.png")
+        # The SD server reads inpainting inputs from these fixed names, as the Image Generation dialog writes them.
+        self.mask_path = ctx.path("cache0.png")
+        self.image_path = ctx.path("cache1.png")
 
     def prepare(self):
         ctx = self.ctx
         if self.img2img:
             ctx.require_layer("img2img")
+        if self.inpaint:
+            ctx.require_layer("inpainting")
+            if Gimp.Selection.is_empty(ctx.image):
+                raise ActionError("Select the area you want to change first (any selection tool), then ask again.")
 
         self.sd_data = SDOptionCache(ctx.path("gimp_openvino_run_sd.json"))
-        self.saved = {k: self.sd_data.get(k) for k in SD_KEYS_CHAT_OVERWRITES}
+        # An inpaint run must not leave an inpainting model as the plug-in's remembered image model.
+        keys = SD_KEYS_CHAT_OVERWRITES + (("model_name",) if self.inpaint else ())
+        self.saved = {k: self.sd_data.get(k) for k in keys}
 
         self.loaded_model = (_sd_query(b"model_name", timeout=0.5) or "").lower() or None
         self.note = ""
         refresh_local_sd_models(ctx.config_path_output["weight_path"])
         requested = self.params.get("model")
-        if requested:
+        if self.inpaint:
+            self.model, self.note = self._inpaint_model()
+        elif requested:
             installed = installed_sd_models(ctx.config_path_output["weight_path"])
             self.model, self.note = resolve_sd_model(requested, installed)
             if self.model is None:
@@ -313,10 +347,18 @@ class _SDJob:
                     self.model = candidate
                     break
             else:
-                kind = "img2img" if self.img2img else "text-to-image"
-                raise ActionError(
-                    f"No Stable Diffusion model usable for {kind} from chat. Name one (e.g. 'use SD 1.5') "
-                    "or load one once in the Stable Diffusion plugin, then try again."
+                # Nothing usable is loaded or remembered: take the first installed model that fits, and say so.
+                installed = installed_sd_models(ctx.config_path_output["weight_path"])
+                self.model = next((m for m in installed if _sd_model_usable(m, self.img2img)), None)
+                if self.model is None:
+                    kind = "img2img" if self.img2img else "text-to-image"
+                    raise ActionError(
+                        f"No installed Stable Diffusion model can be used for {kind} from chat. Say "
+                        "'install sdxl turbo' (or another image model) first, then try again."
+                    )
+                self.note += (
+                    f" (No image model was loaded, so {sd_model_name(self.model)} was used. "
+                    "Name another, e.g. 'use SD 1.5', to choose it.)"
                 )
 
         self.power_mode = self.params.get("power_mode")
@@ -347,6 +389,9 @@ class _SDJob:
                     )
         if self.img2img:
             save_image(ctx.image, ctx.layers, self.init_path)
+        if self.inpaint:
+            _export_selection_mask(ctx.image, self.mask_path)
+            save_image(ctx.image, ctx.layers, self.image_path)
 
         default_steps, default_guidance = sd_default_settings(self.model)
         self.steps = self.params.get("steps") or default_steps
@@ -375,9 +420,31 @@ class _SDJob:
         self.sd_data.set("num_images", 1)
         self.sd_data.set("seed", self.seeds[0])
         self.sd_data.set("initial_image", self.init_path if self.img2img else None)
-        self.sd_data.set("strength", float(self.params.get("strength", 0.8)) if self.img2img else 1.0)
+        default_strength = 1.0 if self.inpaint else 0.8
+        self.sd_data.set(
+            "strength", float(self.params.get("strength", default_strength)) if self.img2img or self.inpaint else 1.0
+        )
         self.sd_data.set("inference_status", "started")
         self.sd_data.save()
+
+    def _inpaint_model(self):
+        """The inpainting model to use: the one the user named, else the first installed. Returns (id, note)."""
+        installed = installed_inpaint_models(self.ctx.config_path_output["weight_path"])
+        named = self.params.get("inpaint_model")
+        if named:
+            if named in installed:
+                return named, ""
+            have = ", ".join(sd_model_name(m) for m in installed) or "none"
+            raise ActionError(
+                f"{sd_model_name(named)} isn't installed. Installed inpainting models: {have}. "
+                f"Say 'install' followed by its name to download it."
+            )
+        if not installed:
+            raise ActionError(
+                "No inpainting model is installed. Say 'install sd 1.5 inpainting' to download one "
+                "(or 'install sdxl inpainting' or 'install flux fill')."
+            )
+        return installed[0], ""
 
     def _needs_launch(self):
         if self.loaded_model != self.model:
@@ -443,7 +510,12 @@ class _SDJob:
             if not self.results:
                 raise ActionError(_sd_failure_message(self.ctx))
             for path, seed in self.results:
-                _open_as_new_image(path, f"AI Chat - {seed}")
+                if self.inpaint and self.ctx.image.is_valid():
+                    # A layer on the image, so the user keeps the original and can undo or compare. On top of the
+                    # stack: above the selected layer it could sit under another opaque layer and look like nothing happened.
+                    _add_png_as_layer(self.ctx.image, path, f"Inpaint - {seed}", position=0)
+                else:
+                    _open_as_new_image(path, f"AI Chat - {seed}")
         finally:
             self._cleanup()
         mode = ""
@@ -454,6 +526,8 @@ class _SDJob:
         steps = f" {self.steps} steps," if self.steps is not None else ""
         guidance = f" guidance {self.guidance:g}," if self.guidance is not None else ""
         head = f"{len(self.results)} images generated" if len(self.results) > 1 else "Image generated"
+        if self.inpaint:
+            head = "Selection inpainted (added as a new layer)"
         message = (
             f"{head} with {self.model}{mode} -{size}{steps}{guidance} "
             f"seed{'s' if len(self.results) > 1 else ''} {seeds}."
@@ -471,7 +545,7 @@ class _SDJob:
         for key, value in self.saved.items():
             self.sd_data.set(key, value)
         self.sd_data.save()
-        _remove_files(self.ctx, ("sd_cache", "chat_init_image", SD_RESULT_PREFIX))
+        _remove_files(self.ctx, ("sd_cache", "chat_init_image", SD_RESULT_PREFIX, "cache0.png", "cache1.png"))
 
 
 # ---------------------------------------------------------------- SuperRes / Segmentation
@@ -897,6 +971,8 @@ def create_job(action, params, ctx):
         return _SDJob(ctx, params, img2img=False)
     if action == "img2img":
         return _SDJob(ctx, params, img2img=True)
+    if action == "inpaint":
+        return _SDJob(ctx, params, img2img=False, inpaint=True)
     if action == "super_resolution":
         return _SuperResolutionJob(ctx, params)
     if action == "segment":

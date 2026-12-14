@@ -51,7 +51,7 @@ HANDSHAKE_PORT = 65441
 REQUEST_PORT = 65440
 BACKEND_START_TIMEOUT_S = 600
 CHAT_TIMEOUT_S = 180
-IMAGE_ACTIONS = ("img2img", "super_resolution", "segment")
+IMAGE_ACTIONS = ("img2img", "inpaint", "super_resolution", "segment")
 MAX_MSG_BYTES = 1 << 20
 BOTTOM_SLACK_PX = 16  # more than the log's 8px bottom margin, which keeps a pinned log slightly short of its end
 

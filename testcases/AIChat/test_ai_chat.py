@@ -846,12 +846,12 @@ class ModelSelectionTests(unittest.TestCase):
             sorted(k for k in catalogue if k.startswith("controlnet")), sorted(_CONTROLNET_MODELS)
         )  # a ControlNet model added to the Model Manager must be listed here too
 
-    def test_requests_naming_controlnet_or_inpainting_get_a_note(self):
-        for text in ("use controlnet canny to draw a cat", "inpaint the sky", "draw a cat with openpose control net"):
+    def test_requests_naming_controlnet_get_a_note(self):
+        for text in ("use controlnet canny to draw a cat", "draw a cat with openpose control net"):
             self.assertEqual(len(unsupported_setting_notes(text)), 1, text)
             result = server.attach_notes({"type": "action", "action": "generate_image", "params": {"prompt": text}}, text)
-            self.assertIn("ControlNet or inpainting", result["notes"][0], text)
-        for text in ("draw a cat", "what is inpainting?"):
+            self.assertIn("can't use ControlNet", result["notes"][0], text)
+        for text in ("draw a cat", "what is inpainting?", "inpaint the sky"):  # inpainting works from chat now
             self.assertEqual(server.attach_notes({"type": "reply", "text": "x"}, text), {"type": "reply", "text": "x"})
         self.assertEqual(unsupported_setting_notes("draw a cat"), [])
 
@@ -864,7 +864,7 @@ class ModelSelectionTests(unittest.TestCase):
             found = dict(plugin_only_sd_models(weights))
             for name, _subdir in _CONTROLNET_MODELS.values():
                 self.assertFalse(found[name], name)
-            self.assertTrue(any("Inpainting" in name for name in found))
+            self.assertFalse(any("Inpainting" in name for name in found))  # chat inpaints with those now
             self.assertTrue(any("Controlnet Canny" in name for name in found))
             subdir = _CONTROLNET_MODELS["controlnet_canny"][1]
             os.makedirs(os.path.join(weights, *subdir))
@@ -1000,13 +1000,13 @@ class ValidateActionTests(unittest.TestCase):
 class SchemaTests(unittest.TestCase):
     def test_local_json_schema(self):
         schema = json.loads(build_local_json_schema())
-        self.assertEqual(len(schema["anyOf"]), 6)
+        self.assertEqual(len(schema["anyOf"]), 7)
         reply = schema["anyOf"][-1]
         self.assertEqual(reply["required"], ["reply"])
 
     def test_claude_tools(self):
         tools = {t["name"]: t for t in build_claude_tools()}
-        self.assertEqual(set(tools), {"generate_image", "img2img", "super_resolution", "segment", "install_model"})
+        self.assertEqual(set(tools), {"generate_image", "img2img", "inpaint", "super_resolution", "segment", "install_model"})
         self.assertEqual(tools["generate_image"]["input_schema"]["required"], ["prompt"])
         self.assertEqual(tools["install_model"]["input_schema"]["required"], ["model"])
         self.assertEqual(tools["img2img"]["input_schema"]["properties"]["strength"]["maximum"], 1.0)
