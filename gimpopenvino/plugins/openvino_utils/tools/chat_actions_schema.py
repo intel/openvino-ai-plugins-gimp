@@ -367,8 +367,17 @@ def infer_seg_output(text):
         return "layer"
     return None
 # sr_1032 is not offered: superresolution_ov.py runs the 1033 weights for it.
-CHAT_SR_MODELS = (CHAT_SR_MODEL, "esrgan")
-_SR_MODEL_ALIASES = {"esrgan": r"\b(?:real[\s-]*)?esrgan\b", "sr_1033": r"\bsr[\s_-]*1033\b"}
+CHAT_SR_MODELS = (CHAT_SR_MODEL, "esrgan", "gigagan")
+GIGAGAN_NAME = "GigaGAN (AuraSR-v2) 4x super resolution"
+GIGAGAN_DOWNLOAD_TEXT = "about 2.4 GB from Hugging Face, converted to OpenVINO once"
+# GigaGAN lives in its own folder, not next to the other upscaling models (see PR #265, gigagan_run_ov.py).
+GIGAGAN_FOLDER = ("superresolution-ov", "gigagan-aurasr-v2")
+_GIGAGAN_ALIAS = r"\bgiga[\s_-]*gan\b|\baura[\s_-]*sr\b"
+_SR_MODEL_ALIASES = {
+    "esrgan": r"\b(?:real[\s-]*)?esrgan\b",
+    "sr_1033": r"\bsr[\s_-]*1033\b",
+    "gigagan": _GIGAGAN_ALIAS,
+}
 
 
 def infer_sr_model(text):
@@ -857,6 +866,9 @@ def resolve_install_target(query, installable):
     seg = infer_seg_model(query)
     if seg:
         return "match", {"kind": "segmentation", "id": seg, "name": SEG_MODELS[seg]["name"], "status": None}
+    if re.search(_GIGAGAN_ALIAS, (query or "").lower()):
+        # Checked before the repo id: 'fal/AuraSR-v2' is GigaGAN's source, not an OpenVINO export to download as is.
+        return "match", {"kind": "super_resolution", "id": "gigagan", "name": GIGAGAN_NAME, "status": None}
     repo = parse_hf_repo(query)
     if repo:
         return "match", {"kind": "hf_repo", "id": repo, "name": repo, "status": None}
@@ -1011,10 +1023,13 @@ def is_segmentation_models_question(text):
 
 def installed_sr_models(weight_path):
     directory = os.path.join(weight_path, "superresolution-ov")
-    return [
+    found = [
         model for model, stem in _SR_MODEL_FILES.items()
         if all(os.path.isfile(os.path.join(directory, stem + ext)) for ext in (".xml", ".bin"))
     ]
+    if all(os.path.isfile(os.path.join(weight_path, *GIGAGAN_FOLDER, f)) for f in ("gigagan.xml", "gigagan.bin")):
+        found.append("gigagan")
+    return found
 
 
 def _sr_choice_text(installed):
@@ -1025,6 +1040,8 @@ def _sr_choice_text(installed):
     text = f"AI Chat can upscale with: {names}."
     if len(usable) > 1:
         text += " Name one to switch, e.g. 'upscale 2x with esrgan'."
+    if "gigagan" in usable:
+        text += " GigaGAN always upscales 4x; 2x and 3x are shrunk from that."
     return text
 
 
@@ -1084,6 +1101,8 @@ def installed_models_context(weight_path):
         sd += f". Not installed (say 'install <name>' to download): {sd_missing}"
     installed_sr = installed_sr_models(weight_path)
     sr = ", ".join(installed_sr) or "none"
+    if "gigagan" not in installed_sr:
+        sr += f". Not installed (say 'install gigagan' to download it): gigagan, {GIGAGAN_NAME}"
     plugin_only = ", ".join(
         f"{name} ({'installed' if present else 'not installed'})" for name, present in plugin_only_sd_models(weight_path)
     )
@@ -1131,10 +1150,15 @@ def format_segmentation_models(weight_path):
 def format_super_resolution_models(weight_path):
     installed = installed_sr_models(weight_path)
     if not installed:
-        return "No Super Resolution models are installed."
+        return (
+            "No Super Resolution models are installed. "
+            f"GigaGAN ({GIGAGAN_NAME}, {GIGAGAN_DOWNLOAD_TEXT}) can be downloaded: say 'install gigagan'."
+        )
     lines = ["Installed Super Resolution models:"]
     lines.extend(f"- {model}" for model in installed)
     lines.append(_sr_choice_text(installed))
+    if "gigagan" not in installed:
+        lines.append(f"Not installed: gigagan ({GIGAGAN_NAME}, {GIGAGAN_DOWNLOAD_TEXT}). Say 'install gigagan' to download it.")
     return "\n".join(lines)
 
 
@@ -1449,6 +1473,8 @@ def describe_action(action_name, params):
         details = params.get("inspect")
         if isinstance(details, dict) and details.get("repo"):
             return describe_repo_install(details)
+        if re.search(_GIGAGAN_ALIAS, str(params.get("model", "")).lower()):
+            return f"Download and install {GIGAGAN_NAME} ({GIGAGAN_DOWNLOAD_TEXT}; needs the aura-sr package)"
         return f"Download and install the model \"{params.get('model', '')}\""
     if action_name == "generate_image":
         text = f"Generate a new image: \"{params.get('prompt', '')}\""
@@ -1463,6 +1489,8 @@ def describe_action(action_name, params):
             text += f" with {sd_model_name(params['inpaint_model'])}"
     elif action_name == "super_resolution":
         text = f"Super resolution x{params.get('scale')} with {params.get('sr_model', CHAT_SR_MODEL)}"
+        if params.get("sr_model") == "gigagan" and params.get("scale") != 4:
+            text += " (GigaGAN works at 4x, then the result is scaled to the size you asked for)"
     elif action_name == "segment":
         model = params.get("seg_model")
         text = "Segment the image" + (f" with {SEG_MODELS[model]['name']}" if model in SEG_MODELS else "")

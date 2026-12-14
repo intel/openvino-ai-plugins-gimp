@@ -601,7 +601,8 @@ class _SuperResolutionJob(_ScriptJob):
         installed = installed_sr_models(self.ctx.config_path_output["weight_path"])
         if self.params["sr_model"] not in installed:
             have = ", ".join(installed) or "none"
-            raise ActionError(f"{self.params['sr_model']} isn't installed. Installed upscaling models: {have}.")
+            hint = " Say 'install gigagan' to download it." if self.params["sr_model"] == "gigagan" else ""
+            raise ActionError(f"{self.params['sr_model']} isn't installed. Installed upscaling models: {have}.{hint}")
         super().prepare()
 
     def run_params(self):
@@ -772,6 +773,8 @@ class _InstallJob:
         self.target = found
         if found["kind"] == "segmentation":
             self._start_segmentation(progress)
+        elif found["kind"] == "super_resolution":
+            self._start_gigagan(progress)
         else:
             self._start_image(progress)
 
@@ -824,6 +827,53 @@ class _InstallJob:
             "progress will show here and you can keep chatting meanwhile."
         )
 
+    def _start_gigagan(self, progress):
+        """GigaGAN is converted by gigagan_chat_install.py (which uses the plug-in's gigagan_run_ov.convert_model)."""
+        name = self.target["name"]
+        weight_path = self.ctx.config_path_output["weight_path"]
+        python_path = self.ctx.config_path_output["python_path"]
+        if "gigagan" in installed_sr_models(weight_path):
+            self.message = f"{name} is already installed."
+            return
+        running = _sam_installs.get("gigagan")
+        if running is not None and running.poll() is None:
+            self.message = f"{name} is already being installed; it will be ready when the download finishes."
+            return
+        if not os.path.isfile(os.path.join(TOOLS_DIR, "openvino_common", "gigagan_run_ov.py")):
+            raise ActionError(
+                "This install of the plug-ins has no GigaGAN support (gigagan_run_ov.py is missing). "
+                "Update the plug-ins to a version that includes GigaGAN, then try again."
+            )
+        # Converting needs the aura-sr package. Chat never installs packages itself, so say how to get it.
+        have_aura = subprocess.run(
+            [python_path, "-c", "import aura_sr"], creationflags=_creationflags(), capture_output=True
+        ).returncode == 0
+        if not have_aura:
+            raise ActionError(
+                "GigaGAN needs the aura-sr package in the plug-ins' Python environment, which is missing. "
+                f'Install it with: "{python_path}" -m pip install aura-sr   then ask me again.'
+            )
+        progress(f"Starting the download of {name}...")
+        self.status_path = self.ctx.path("chat_gigagan_install_status.json")
+        self.log_path = self.ctx.path("chat_gigagan_install.log")
+        for path in (self.status_path, self.log_path):
+            if os.path.exists(path):
+                os.remove(path)
+        command = [
+            python_path,
+            os.path.join(TOOLS_DIR, "gigagan_chat_install.py"),
+            "--weights", weight_path,
+            "--status-file", self.status_path,
+        ]
+        with open(self.log_path, "w") as log:
+            self.proc = subprocess.Popen(command, creationflags=_creationflags(), stdout=log, stderr=subprocess.STDOUT)
+        _sam_installs["gigagan"] = self.proc
+        self.watching = True
+        self.message = (
+            f"Started installing {name} (about 2.4 GB). It is downloaded and converted in the background; "
+            "progress will show here and you can keep chatting meanwhile."
+        )
+
     def _start_repo(self, progress):
         repo = self.target["id"]
         info = self.inspection
@@ -870,10 +920,15 @@ class _InstallJob:
         """Runs on a worker thread until the install ends; `post(kind, text)` writes a chat line."""
         if self.target["kind"] == "segmentation":
             self._watch_process(post, self._segmentation_ready, "is installed and ready to use.")
+        elif self.target["kind"] == "super_resolution":
+            self._watch_process(post, self._gigagan_ready, "is installed. Use it with 'upscale this with gigagan'.")
         elif self.target["kind"] == "hf_repo":
             self._watch_process(post, self._repo_ready, self._repo_done_text)
         else:
             self._watch_image(post)
+
+    def _gigagan_ready(self):
+        return "gigagan" in installed_sr_models(self.ctx.config_path_output["weight_path"])
 
     def _segmentation_ready(self):
         return self.target["id"] in installed_seg_models(self.ctx.config_path_output["weight_path"])
