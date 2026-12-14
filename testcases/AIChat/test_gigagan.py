@@ -33,6 +33,13 @@ TOOLS = os.path.join(base.PLUGINS, "openvino_utils", "tools")
 real_isfile = os.path.isfile
 
 
+def bind_devices(ctx, devices):
+    """The real DispatchContext device methods on the stand-in context."""
+    ctx.config_path_output["supported_devices"] = devices
+    ctx.default_device = types.MethodType(chat_dispatch.DispatchContext.default_device, ctx)
+    ctx.device_for = types.MethodType(chat_dispatch.DispatchContext.device_for, ctx)
+
+
 def make_gigagan(weights):
     folder = os.path.join(weights, *GIGAGAN_FOLDER)
     os.makedirs(folder, exist_ok=True)
@@ -200,7 +207,7 @@ class GigaGANUpscaleTests(base.JobTestBase):
         self.ctx.image = mock.MagicMock()
         self.ctx.layers = [mock.MagicMock()]
         self.ctx.require_layer = lambda what: None
-        self.ctx.default_device = lambda: "CPU"
+        bind_devices(self.ctx, ["CPU"])
         with mock.patch.object(chat_dispatch, "save_image", lambda *a, **k: None):
             job.prepare()
         with open(os.path.join(self.tmp.name, "gimp_openvino_run.json")) as f:

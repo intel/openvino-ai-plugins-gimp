@@ -46,6 +46,7 @@ from chat_actions_schema import (
     infer_sd_model,
     infer_seed,
     infer_seg_model,
+    infer_device,
     infer_seg_output,
     infer_sr_model,
     infer_steps,
@@ -81,6 +82,7 @@ USER_SETTING_EXTRACTORS = (
     ("sr_model", infer_sr_model),
     ("seg_model", infer_seg_model),
     ("output", infer_seg_output),
+    ("device", infer_device),  # per request, only for the actions that take it
 )
 
 
@@ -243,6 +245,8 @@ def attach_notes(result, text):
             if wanted:
                 result.setdefault("params", {})["model"] = wanted  # the user's own words, not the LLM's paraphrase
         notes = unsupported_setting_notes(text)
+        if result.get("action") in ("super_resolution", "segment"):
+            notes = [n for n in notes if "pick the device" not in n]  # these two do take a device
         inpaint_note = inpaint_model_note(result.get("action"), text)
         if inpaint_note:
             notes.append(inpaint_note)
@@ -662,6 +666,8 @@ class ClaudeBackend:
             for key, value in stated.items():
                 if key in action_params:
                     params[key] = value
+            if "device" not in stated:
+                params.pop("device", None)  # the LLM invents devices; only the user's words count
             self.sticky.update({k: v for k, v in stated.items() if k in STICKY_SETTINGS and k in action_params})
             for key in STICKY_SETTINGS:
                 if key in action_params:

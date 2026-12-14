@@ -385,6 +385,26 @@ def infer_sr_model(text):
     lowered = (text or "").lower()
     return next((m for m, alias in _SR_MODEL_ALIASES.items() if re.search(alias, lowered)), None)
 
+
+# Super resolution and segmentation run on one device, picked per request ("upscale on the GPU").
+CHAT_DEVICES = ("cpu", "gpu", "npu")  # lower case like every enum; validate_action lower-cases strings
+_DEVICE_WORDS = re.compile(r"\b(?:(?:on|using|with|via|use)\s+)(?:the\s+|my\s+)?(cpu|gpu|npu)\b", re.I)
+
+
+def infer_device(text):
+    """Device the user asked to run on ('cpu', 'gpu' or 'npu'), or None."""
+    found = _DEVICE_WORDS.search(text or "")
+    return found.group(1).lower() if found else None
+
+
+def resolve_device(requested, supported):
+    """The device name to run on, or None when this machine doesn't have it ('GPU' also matches 'GPU.0')."""
+    requested = (requested or "").upper()
+    for name in supported or []:
+        if name == requested or name.startswith(requested + "."):
+            return requested
+    return None
+
 _SD_SETTINGS_PARAMS = {
     "steps": {
         "type": "integer",
@@ -610,6 +630,12 @@ ACTIONS = {
                 "enum": list(CHAT_SR_MODELS),
                 "description": "Only set if the user names a super resolution model.",
             },
+            "device": {
+                "type": "string",
+                "required": False,
+                "enum": list(CHAT_DEVICES),
+                "description": "Only set if the user names a device to run on (CPU, GPU or NPU).",
+            },
         },
     },
     "segment": {
@@ -623,6 +649,12 @@ ACTIONS = {
                 "required": False,
                 "enum": list(SEG_MODELS),
                 "description": "Only set if the user names a segmentation model.",
+            },
+            "device": {
+                "type": "string",
+                "required": False,
+                "enum": list(CHAT_DEVICES),
+                "description": "Only set if the user names a device to run on (CPU, GPU or NPU).",
             },
             "output": {
                 "type": "string",
@@ -1491,12 +1523,16 @@ def describe_action(action_name, params):
         text = f"Super resolution x{params.get('scale')} with {params.get('sr_model', CHAT_SR_MODEL)}"
         if params.get("sr_model") == "gigagan" and params.get("scale") != 4:
             text += " (GigaGAN works at 4x, then the result is scaled to the size you asked for)"
+        if params.get("device"):
+            text += f" on {params['device'].upper()}"
     elif action_name == "segment":
         model = params.get("seg_model")
         text = "Segment the image" + (f" with {SEG_MODELS[model]['name']}" if model in SEG_MODELS else "")
         text += " (the selection or selected paths if there are any, otherwise everything)"
         if params.get("output") == "layer":
             text += " as a cutout layer"
+        if params.get("device"):
+            text += f" on {params['device'].upper()}"
     else:
         text = action_name
     if params.get("negative_prompt"):

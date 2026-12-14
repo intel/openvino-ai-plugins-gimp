@@ -39,6 +39,7 @@ from tools.chat_actions_schema import (
     installed_sd_models,
     installed_seg_models,
     installed_sr_models,
+    resolve_device,
     plugin_only_sd_models,
     refresh_local_sd_models,
     resolve_install_target,
@@ -97,6 +98,16 @@ class DispatchContext:
     def default_device(self):
         devices = self.config_path_output.get("supported_devices") or ["CPU"]
         return "CPU" if "CPU" in devices else devices[0]
+
+    def device_for(self, params):
+        """The device the user asked for, or the default; refuses one this machine doesn't have."""
+        if not params.get("device"):
+            return self.default_device()
+        supported = [d for d in self.config_path_output.get("supported_devices") or ["CPU"] if "GNA" not in d]
+        device = resolve_device(params["device"], supported)
+        if device is None:
+            raise ActionError(f"{params['device'].upper()} isn't available here. Available devices: {', '.join(supported)}.")
+        return device
 
 
 def _creationflags():
@@ -603,11 +614,12 @@ class _SuperResolutionJob(_ScriptJob):
             have = ", ".join(installed) or "none"
             hint = " Say 'install gigagan' to download it." if self.params["sr_model"] == "gigagan" else ""
             raise ActionError(f"{self.params['sr_model']} isn't installed. Installed upscaling models: {have}.{hint}")
+        self.ctx.device_for(self.params)
         super().prepare()
 
     def run_params(self):
         return {
-            "device_name": self.ctx.default_device(),
+            "device_name": self.ctx.device_for(self.params),
             "scale": float(self.params["scale"]),
             "model_name": self.params["sr_model"],
         }
@@ -637,12 +649,13 @@ class _SegmentJob(_ScriptJob):
         if self.model not in installed:
             raise ActionError(f"{self.model} isn't installed. Installed segmentation models: {', '.join(installed)}.")
         self.ctx.require_layer(self.what)
+        self.ctx.device_for(self.params)
         self.points, self.labels, self.box = _selection_prompts(self.ctx.image)
         self.mode = "prompt" if self.points or self.box else "everything"
         super().prepare()
 
     def run_params(self):
-        request = {"device_name": self.ctx.default_device(), "model_name": self.model, "mode": self.mode}
+        request = {"device_name": self.ctx.device_for(self.params), "model_name": self.model, "mode": self.mode}
         if self.mode == "prompt":
             request.update(points=self.points, labels=self.labels, box=self.box)
         return request
