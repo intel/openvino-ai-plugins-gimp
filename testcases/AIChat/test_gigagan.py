@@ -107,7 +107,7 @@ class GigaGANSchemaTests(unittest.TestCase):
 class GigaGANInstallTests(base.JobTestBase):
     def start(self, process=None, have_aura_sr=True, tool_present=True):
         process = process or base.FakeProcess([None], 0)
-        isfile = lambda path: True if str(path).endswith("gigagan_run_ov.py") and tool_present else real_isfile(path)  # noqa: E731
+        isfile = lambda path: tool_present if str(path).endswith("gigagan_run_ov.py") else real_isfile(path)  # noqa: E731
         run = mock.Mock(return_value=types.SimpleNamespace(returncode=0 if have_aura_sr else 1))
         with mock.patch.object(chat_dispatch.os.path, "isfile", isfile), mock.patch.object(
             chat_dispatch.subprocess, "run", run
