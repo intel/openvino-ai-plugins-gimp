@@ -127,6 +127,36 @@ class ClassifyTests(unittest.TestCase):
         no_unet = {k: v for k, v in OV_FILES.items() if not k.startswith("unet/")}
         self.assertIn("no unet or transformer", hf.classify(no_unet, {"_class_name": "X"})[2])
 
+    def test_inpainting_pipelines_are_refused_because_chat_could_never_select_them(self):
+        for family in ("StableDiffusionInpaintPipeline", "StableDiffusionXLInpaintPipeline", "FluxFillPipeline"):
+            supported, kind, reason = hf.classify(OV_FILES, {"_class_name": family})
+            self.assertEqual((supported, kind), (False, "openvino_image"), family)
+            self.assertIn("inpainting", reason)
+
+    def test_a_pipeline_missing_a_declared_component_is_refused_and_says_which(self):
+        # Review finding: model_index.json plus one unet passed, then the install published an unusable model.
+        index = {
+            "_class_name": "StableDiffusionPipeline",
+            "unet": ["diffusers", "UNet2DConditionModel"],
+            "text_encoder": ["transformers", "CLIPTextModel"],
+            "vae_decoder": ["diffusers", "AutoencoderKL"],
+            "tokenizer": ["transformers", "CLIPTokenizer"],
+            "scheduler": ["diffusers", "PNDMScheduler"],
+            "safety_checker": [None, None],
+        }
+        only_unet = {"model_index.json": 1, "unet/openvino_model.xml": 1, "unet/openvino_model.bin": 1}
+        supported, _kind, reason = hf.classify(only_unet, index)
+        self.assertFalse(supported)
+        self.assertIn("text_encoder", reason)
+        complete = dict(only_unet, **{
+            "text_encoder/openvino_model.xml": 1, "text_encoder/openvino_model.bin": 1,
+            "vae_decoder/openvino_model.xml": 1, "vae_decoder/openvino_model.bin": 1,
+            "tokenizer/vocab.json": 1, "scheduler/scheduler_config.json": 1,
+        })
+        self.assertTrue(hf.classify(complete, index)[0])
+        del complete["scheduler/scheduler_config.json"]
+        self.assertIn("scheduler", hf.classify(complete, index)[2])
+
     def test_language_models_and_other_repos_are_not_image_models(self):
         llm = {"config.json": 1, "openvino_model.xml": 1, "openvino_model.bin": 1}
         self.assertEqual(hf.classify(llm, None)[:2], (False, "llm"))

@@ -24,6 +24,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 
 from gi.repository import Gimp, Gio
 
@@ -156,6 +157,23 @@ def _add_png_as_layer(image, path, layer_name, opacity=None, position=-1):
         image.undo_group_end()
     loaded.delete()
     Gimp.displays_flush()
+
+
+def _export_layer(image, layer, path):
+    """Export the selected layer alone. save_image() writes the whole visible image, which would bring in the
+    other visible layers and miss a hidden selected one."""
+    layer_image = None
+    try:
+        layer_image = Gimp.Image.new(layer.get_width(), layer.get_height(), image.get_base_type())
+        copy = Gimp.Layer.new_from_drawable(layer, layer_image)
+        copy.set_visible(True)
+        copy.set_mode(Gimp.LayerMode.NORMAL_LEGACY)
+        copy.set_opacity(100)
+        layer_image.insert_layer(copy, None, 0)
+        save_image(layer_image, copy, path)
+    finally:
+        if layer_image is not None:
+            layer_image.delete()
 
 
 def _select_from_png(image, path, layer_name):
@@ -353,13 +371,14 @@ class _SDJob:
                 raise ActionError(f"{sd_model_name(self.model)} can't be used for img2img from chat.")
         else:
             cached_model = str(self.sd_data.get("model_name") or "").lower()
-            for candidate in (self.loaded_model, cached_model):
+            installed = installed_sd_models(ctx.config_path_output["weight_path"])
+            # A running server has its model loaded; a remembered one may have been removed since.
+            for candidate in (self.loaded_model, cached_model if cached_model in installed else None):
                 if _sd_model_usable(candidate, self.img2img):
                     self.model = candidate
                     break
             else:
                 # Nothing usable is loaded or remembered: take the first installed model that fits, and say so.
-                installed = installed_sd_models(ctx.config_path_output["weight_path"])
                 self.model = next((m for m in installed if _sd_model_usable(m, self.img2img)), None)
                 if self.model is None:
                     kind = "img2img" if self.img2img else "text-to-image"
@@ -399,7 +418,7 @@ class _SDJob:
                         f"from {low} to {high}.)"
                     )
         if self.img2img:
-            save_image(ctx.image, ctx.layers, self.init_path)
+            _export_layer(ctx.image, ctx.layers[0], self.init_path)
         if self.inpaint:
             _export_selection_mask(ctx.image, self.mask_path)
             save_image(ctx.image, ctx.layers, self.image_path)
@@ -460,14 +479,15 @@ class _SDJob:
     def _needs_launch(self):
         if self.loaded_model != self.model:
             return True
-        if self.power_mode is None and self.size is None:
-            return False
         # We only know the power mode and size of a server this process launched and that is still alive.
         proc = _chat_sd_server["proc"]
+        ours = proc is not None and proc.poll() is None and _chat_sd_server["model"] == self.model
+        if ours and self.size is None and _chat_sd_server["size"] is not None:
+            return True  # compiled at a custom size by an earlier request; this one wants the default again
+        if self.power_mode is None and self.size is None:
+            return False
         return not (
-            proc is not None
-            and proc.poll() is None
-            and _chat_sd_server["model"] == self.model
+            ours
             and (self.power_mode is None or _chat_sd_server["power_mode"] == self.power_mode)
             and (self.size is None or _chat_sd_server["size"] == self.size)
         )
@@ -566,6 +586,7 @@ class _ScriptJob:
 
     script = None
     what = None
+    export_selected_layer = False  # segmentation needs the whole image: its points and box are image coordinates
 
     def __init__(self, ctx, params):
         self.ctx = ctx
@@ -576,7 +597,10 @@ class _ScriptJob:
 
     def prepare(self):
         self.ctx.require_layer(self.what)
-        save_image(self.ctx.image, self.ctx.layers, self.ctx.path("cache.png"))
+        if self.export_selected_layer:
+            _export_layer(self.ctx.image, self.ctx.layers[0], self.ctx.path("cache.png"))
+        else:
+            save_image(self.ctx.image, self.ctx.layers, self.ctx.path("cache.png"))
         with open(self.ctx.path("gimp_openvino_run.json"), "w") as f:
             json.dump(dict(self.run_params(), inference_status="started"), f)
 
@@ -607,6 +631,7 @@ class _ScriptJob:
 class _SuperResolutionJob(_ScriptJob):
     script = "superresolution_ov.py"
     what = "super resolution"
+    export_selected_layer = True
 
     def prepare(self):
         installed = installed_sr_models(self.ctx.config_path_output["weight_path"])
@@ -656,6 +681,8 @@ class _SegmentJob(_ScriptJob):
 
     def run_params(self):
         request = {"device_name": self.ctx.device_for(self.params), "model_name": self.model, "mode": self.mode}
+        if self.params.get("output"):
+            request["output"] = self.params["output"]  # sam_ov keeps a cutout's transparency only for 'layer'
         if self.mode == "prompt":
             request.update(points=self.points, labels=self.labels, box=self.box)
         return request
@@ -755,6 +782,12 @@ class _InstallJob:
     def prepare(self):
         pass  # nothing to read from GIMP
 
+    def _install_files(self, kind):
+        """Status and log files of this install alone: two installs at once must not read or delete each other's."""
+        install_id = uuid.uuid4().hex[:12]
+        return (self.ctx.path(f"chat_{kind}_install_{install_id}_status.json"),
+                self.ctx.path(f"chat_{kind}_install_{install_id}.log"))
+
     def work(self, progress):
         python_path = self.ctx.config_path_output["python_path"]
         kind, found = resolve_install_target(self.query, [])
@@ -818,11 +851,7 @@ class _InstallJob:
             self.message = f"{name} is already being installed; it will be ready when the download finishes."
             return
         progress(f"Starting the download of {name}...")
-        self.status_path = self.ctx.path("chat_sam_install_status.json")
-        self.log_path = self.ctx.path("chat_sam_install.log")
-        for path in (self.status_path, self.log_path):
-            if os.path.exists(path):
-                os.remove(path)
+        self.status_path, self.log_path = self._install_files("sam")
         command = [
             self.ctx.config_path_output["python_path"],
             os.path.join(TOOLS_DIR, "sam_ov.py"),
@@ -867,11 +896,7 @@ class _InstallJob:
                 f'Install it with: "{python_path}" -m pip install aura-sr   then ask me again.'
             )
         progress(f"Starting the download of {name}...")
-        self.status_path = self.ctx.path("chat_gigagan_install_status.json")
-        self.log_path = self.ctx.path("chat_gigagan_install.log")
-        for path in (self.status_path, self.log_path):
-            if os.path.exists(path):
-                os.remove(path)
+        self.status_path, self.log_path = self._install_files("gigagan")
         command = [
             python_path,
             os.path.join(TOOLS_DIR, "gigagan_chat_install.py"),
@@ -901,11 +926,7 @@ class _InstallJob:
             self.message = f"{repo} is already being installed."
             return
         progress(f"Starting the download of {repo}...")
-        self.status_path = self.ctx.path("chat_hf_install_status.json")
-        self.log_path = self.ctx.path("chat_hf_install.log")
-        for path in (self.status_path, self.log_path):
-            if os.path.exists(path):
-                os.remove(path)
+        self.status_path, self.log_path = self._install_files("hf")
         command = [
             self.ctx.config_path_output["python_path"],
             os.path.join(TOOLS_DIR, "hf_model_install.py"),
@@ -1027,6 +1048,11 @@ class _InstallJob:
                 post("system", f"{name}: {status['message']}{percent}")
         if self.proc.returncode == 0 and is_ready():
             post("result", f"{name} {done_text() if callable(done_text) else done_text}")
+            for path in (self.status_path, self.log_path):  # kept after a failure, for the log tail
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
         else:
             post("error", f"Installing {name} failed.\n{_log_tail(self.log_path)}")
 

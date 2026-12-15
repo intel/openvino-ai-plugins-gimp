@@ -330,7 +330,9 @@ class InpaintJobTests(unittest.TestCase):
             self.assertFalse(chat_dispatch._sd_model_usable(loaded, True), loaded)
             ok, params = validate_action("generate_image", {"prompt": "a dog"})
             job = chat_dispatch.create_job("generate_image", params, self.ctx)
-            with mock.patch.object(chat_dispatch, "_sd_query", lambda *a, m=loaded, **k: m):
+            with mock.patch.object(chat_dispatch, "_sd_query", lambda *a, m=loaded, **k: m), mock.patch.object(
+                chat_dispatch, "installed_sd_models", lambda _w: ["sdxl_turbo_square", "flux_1_fill_dev"]
+            ):
                 job.prepare()
             self.assertEqual(job.model, "sdxl_turbo_square", loaded)  # the SD plug-in's own model instead
             job.abort()
@@ -367,10 +369,20 @@ class InpaintJobTests(unittest.TestCase):
     def test_a_remembered_image_model_still_wins_over_the_fallback(self):
         self._write_run_json(model_name="sd_1.5_square_lcm")
         job = self._generate_job()
-        with mock.patch.object(chat_dispatch, "installed_sd_models", lambda _w: ["sdxl_turbo_square"]):
+        with mock.patch.object(chat_dispatch, "installed_sd_models", lambda _w: ["sdxl_turbo_square", "sd_1.5_square_lcm"]):
             job.prepare()
         self.assertEqual(job.model, "sd_1.5_square_lcm")
         self.assertEqual(job.note, "")
+        job.abort()
+
+    def test_a_remembered_model_that_was_removed_falls_back_to_an_installed_one(self):
+        # Review finding: the remembered model was used without checking that it is still installed.
+        self._write_run_json(model_name="sd_1.5_square_lcm")
+        job = self._generate_job()
+        with mock.patch.object(chat_dispatch, "installed_sd_models", lambda _w: ["sdxl_turbo_square"]):
+            job.prepare()
+        self.assertEqual(job.model, "sdxl_turbo_square")
+        self.assertIn("No image model was loaded", job.note)
         job.abort()
 
     def test_an_inpaint_run_restores_the_remembered_image_model(self):

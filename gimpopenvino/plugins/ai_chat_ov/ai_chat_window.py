@@ -39,7 +39,7 @@ from tools.chat_actions_schema import (
     is_segmentation_models_question,
     is_super_resolution_models_question,
     names_model_exactly,
-    parse_hf_repo,
+    resolve_install_target,
     refresh_local_sd_models,
     resolve_sd_model,
     validate_action,
@@ -519,14 +519,21 @@ class AIChatWindow(Gtk.Window):
         return reply
 
     def _report_action_result(self, text, is_error):
-        # Claude requires the outcome of each proposed tool call before the next user turn.
+        # Claude requires the outcome of each proposed tool call before the next user turn. The call's id is taken
+        # now, so a later proposal can't be given this outcome; the next chat request waits for these to be sent.
+        tool_use_id = getattr(self, "_tool_use_id", None)
+
         def worker():
             try:
-                self._request({"type": "action_result", "text": text, "is_error": is_error}, timeout=10)
+                self._request(
+                    {"type": "action_result", "text": text, "is_error": is_error, "tool_use_id": tool_use_id}, timeout=10
+                )
             except Exception:
                 pass
 
-        threading.Thread(target=worker, daemon=True).start()
+        thread = threading.Thread(target=worker, daemon=True)
+        self._result_threads = [t for t in getattr(self, "_result_threads", []) if t.is_alive()] + [thread]
+        thread.start()
 
     # ------------------------------------------------------------------ chat flow
     def _on_send_clicked(self, *_args):
@@ -562,6 +569,8 @@ class AIChatWindow(Gtk.Window):
         self._set_busy(True, "Thinking...")
 
         def worker():
+            for earlier in list(getattr(self, "_result_threads", [])):
+                earlier.join(timeout=10)  # the previous action's outcome goes first
             try:
                 result = self._request({"type": "chat", "text": text})
             except Exception as e:
@@ -573,6 +582,7 @@ class AIChatWindow(Gtk.Window):
     def _on_chat_result(self, result):
         self._set_busy(False)
         rtype = result.get("type")
+        self._tool_use_id = result.get("tool_use_id") if rtype == "action" else None
         if rtype == "reply":
             self._log("assistant", result.get("text", ""))
         elif rtype == "action":
@@ -590,7 +600,11 @@ class AIChatWindow(Gtk.Window):
                 self._log("error", f"The assistant proposed an invalid action: {cleaned}{hint}")
                 self._report_action_result(f"Invalid action parameters: {cleaned}", True)
                 return False
-            repo = parse_hf_repo(cleaned.get("model")) if action == "install_model" else None
+            repo = None
+            if action == "install_model":
+                # The shared resolver decides: 'fal/AuraSR-v2' looks like a repo id but is GigaGAN's own install.
+                kind, target = resolve_install_target(cleaned.get("model"), [])
+                repo = target["id"] if kind == "match" and target["kind"] == "hf_repo" else None
             if repo:
                 self._inspect_then_propose(action, cleaned, repo)
                 return False

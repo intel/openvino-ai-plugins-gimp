@@ -438,7 +438,7 @@ class LocalBackend:
         if not self.structured and not is_polite_request(text) and not self._is_command(text):
             return self._answer_question(text)
         if self.turns >= MAX_LOCAL_TURNS:
-            self._restart()
+            self._restart(keep_settings=True)  # only a fresh context: the chosen models and power mode stay
         raw = self._generate(text)
         self.turns += 1
         if not self.structured and extract_json_object(raw) is None:
@@ -511,12 +511,13 @@ class LocalBackend:
     def record_action_result(self, text, is_error):
         pass
 
-    def _restart(self):
+    def _restart(self, keep_settings=False):
         try:
             self.pipe.finish_chat()
         except Exception:
             pass
-        self.sticky = {}
+        if not keep_settings:
+            self.sticky = {}
         self._start_chat()
 
     def reset(self):
@@ -600,9 +601,11 @@ class ClaudeBackend:
             raise ClaudeError("No Claude models are available to this API key.")
         return ids[0]
 
-    def record_action_result(self, text, is_error):
-        if self.pending_tool_use_ids:
-            self.tool_results[self.pending_tool_use_ids[0]] = (text, is_error)
+    def record_action_result(self, text, is_error, tool_use_id=None):
+        # An id names the call the outcome belongs to; without one, it is the call still waiting for its result.
+        tool_use_id = tool_use_id or (self.pending_tool_use_ids[0] if self.pending_tool_use_ids else None)
+        if tool_use_id in self.pending_tool_use_ids:
+            self.tool_results[tool_use_id] = (text, is_error)
 
     def _tool_result_blocks(self):
         # The API rejects a turn that doesn't answer every tool_use from the previous assistant turn.
@@ -679,12 +682,15 @@ class ClaudeBackend:
                         self.sticky[key] = params[key]
                     elif key in self.sticky:
                         params[key] = self.sticky[key]
-            return attach_notes(
+            result = attach_notes(
                 resolve_conflict(
                     {"type": "action", "action": first.get("name"), "params": params, "text": reply_text}, text
                 ),
                 text,
             )
+            if result.get("type") == "action":
+                result["tool_use_id"] = first["id"]  # the outcome is reported against this call, whenever it arrives
+            return result
 
         return {"type": "reply", "text": reply_text or "(no response)"}
 
@@ -764,7 +770,9 @@ def handle_connection(conn, token, backend, init_error, backend_lock, attach_sta
                     if msg_type == "chat":
                         result = backend.chat(str(req.get("text", "")))
                     elif msg_type == "action_result":
-                        backend.record_action_result(str(req.get("text", "")), bool(req.get("is_error")))
+                        backend.record_action_result(
+                            str(req.get("text", "")), bool(req.get("is_error")), req.get("tool_use_id")
+                        )
                         result = {"type": "ok"}
                     elif msg_type == "reset":
                         backend.reset()

@@ -69,6 +69,24 @@ def plan_files(files):
     return {name: size for name, size in files.items() if should_download(name)}
 
 
+OPTIONAL_COMPONENTS = ("safety_checker", "feature_extractor", "image_encoder")
+
+
+def missing_components(names, index):
+    """What the pipeline declared in model_index.json needs but the repo lacks (a list of readable names)."""
+    missing = []
+    for key, value in (index or {}).items():
+        if key.startswith("_") or key in OPTIONAL_COMPONENTS or not (isinstance(value, list) and value and value[0]):
+            continue
+        folder = key + "/"
+        if key == "scheduler" or key.startswith("tokenizer"):
+            if not any(name.startswith(folder) for name in names):
+                missing.append(f"the {key} files ({folder})")
+        elif f"{key}/openvino_model.xml" not in names:
+            missing.append(f"the {key} model ({key}/openvino_model.xml)")
+    return missing
+
+
 def classify(files, index):
     """(supported, kind, reason) for a repo's file listing and its model_index.json (or None)."""
     names = set(files)
@@ -87,6 +105,14 @@ def classify(files, index):
             return False, "openvino_image", f"The OpenVINO export is incomplete: {unpaired[0]} has no matching .bin file."
         if not any(f"{denoiser}/openvino_model.xml" in names for denoiser in DENOISERS):
             return False, "openvino_image", "The OpenVINO export is incomplete: it has no unet or transformer model."
+        if re.search(r"inpaint|fill", family, re.I):
+            return False, "openvino_image", (
+                "This is an inpainting pipeline. Chat only offers the inpainting models in its own list "
+                "(SD 1.5 Inpainting, SDXL Inpainting, FLUX.1 Fill), so a download from here could not be selected."
+            )
+        missing = missing_components(names, index)
+        if missing:
+            return False, "openvino_image", f"The OpenVINO export is incomplete: {missing[0]} is missing."
         return True, "openvino_image", ""
     if "openvino_model.xml" in names or ("config.json" in names and "openvino_tokenizer.xml" in names):
         return False, "llm", "This looks like a language model, not an image model. Installing chat models from a repo is not supported yet."
