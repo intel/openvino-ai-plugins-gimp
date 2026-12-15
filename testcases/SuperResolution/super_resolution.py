@@ -6,6 +6,7 @@ import sys
 import cv2
 import numpy as np
 import gimpopenvino.plugins.openvino_utils.tools.openvino_common.superes_run_ov as gimp_sr
+import gimpopenvino.plugins.openvino_utils.tools.openvino_common.gigagan_run_ov as gimp_gigagan
 
 # Configure logging
 log = gimp_sr.logging.getLogger()
@@ -15,7 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description='Super resolution using OpenVINO')
     parser.add_argument('image_path', help='Path to the input image')
     parser.add_argument('-m', '--model', 
-                       choices=['realesrgan-x4-fp16', 'single-image-super-resolution-1032', 'single-image-super-resolution-1033'],
+                       choices=['realesrgan-x4-fp16', 'single-image-super-resolution-1032', 'single-image-super-resolution-1033', 'gigagan'],
                        default='realesrgan-x4-fp16',
                        help='Model to use for super resolution (default: realesrgan)')
     parser.add_argument('-d', '--device', 
@@ -41,13 +42,11 @@ def main():
         return 1
     
     # Construct model path
-    model_path = os.path.join(
-        os.environ.get('USERPROFILE', ''), 
-        'openvino-ai-plugins-gimp', 
-        'weights', 
-        'superresolution-ov', 
-        f'{args.model}.xml'
-    )
+    weight_path = os.path.join(os.environ.get('USERPROFILE', ''), 'openvino-ai-plugins-gimp', 'weights')
+    if args.model == 'gigagan':
+        model_path = gimp_gigagan.model_path(weight_path)
+    else:
+        model_path = os.path.join(weight_path, 'superresolution-ov', f'{args.model}.xml')
     
     # Check if model file exists
     if not os.path.exists(model_path):
@@ -100,7 +99,10 @@ def main():
     # Run super resolution
     log.info(f"Running super resolution with model: {args.model} on device: {args.device}")
     try:
-        result_image = gimp_sr.run(img, model_path, args.device, args.model)
+        if args.model == 'gigagan':
+            result_image = gimp_gigagan.run(img[:, :, ::-1], weight_path, args.device)[:, :, ::-1]
+        else:
+            result_image = gimp_sr.run(img, model_path, args.device, args.model)
         if result_image is None:
             log.error("Failed to generate the super resolution image.")
             return 1

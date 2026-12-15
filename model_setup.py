@@ -8,6 +8,9 @@ from gimpopenvino.plugins.openvino_utils.tools.model_manager import ModelManager
 from gimpopenvino.plugins.openvino_utils.tools.openvino_common.sam_run_ov import (
     SAM_MODELS, convert_model as convert_sam_model, is_model_converted as is_sam_model_converted,
 )
+from gimpopenvino.plugins.openvino_utils.tools.openvino_common.gigagan_run_ov import (
+    convert_model as convert_gigagan_model, is_model_converted as is_gigagan_model_converted,
+)
 
 from gimpopenvino.install_utils import base_model_dir
 
@@ -19,6 +22,16 @@ def sam_model_details(weight_path):
         "install_status": "installed" if is_sam_model_converted(weight_path, name) else "not_installed",
         "sam": True,
     } for name, model in SAM_MODELS.items()]
+
+
+def gigagan_model_details(weight_path):
+    """GigaGAN super resolution model, in the same form as ModelManager's installable model details."""
+    return [{
+        "id": "gigagan",
+        "name": "Super Resolution: GigaGAN (AuraSR-v2, 4x)",
+        "install_status": "installed" if is_gigagan_model_converted(weight_path) else "not_installed",
+        "gigagan": True,
+    }]
 
 
 def main():
@@ -44,6 +57,7 @@ def main():
         while True:
             installed_models, installable_model_details = model_manager.get_all_model_details()
             installable_model_details = installable_model_details + sam_model_details(weight_path)
+            installable_model_details = installable_model_details + gigagan_model_details(weight_path)
 
             user_choice_to_model_id = {}
             for i in range(0, len(installable_model_details)):
@@ -80,6 +94,15 @@ def main():
                             continue
                         try:
                             convert_sam_model(weight_path, model_id)
+                        except Exception:
+                            print(f"Failed to install {install_details['name']}:")
+                            traceback.print_exc()
+                    elif install_details.get("gigagan"):
+                        if is_gigagan_model_converted(weight_path):
+                            print(f"{install_details['name']} is already installed.")
+                            continue
+                        try:
+                            convert_gigagan_model(weight_path)
                         except Exception:
                             print(f"Failed to install {install_details['name']}:")
                             traceback.print_exc()

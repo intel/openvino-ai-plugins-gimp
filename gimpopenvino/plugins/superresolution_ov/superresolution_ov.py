@@ -79,7 +79,33 @@ model_name_enum = StringEnum(
     "esrgan", _("esrgan"),
     "sr_1033", _("sr_1033"),
     "sr_1032", _("sr_1032"),
+    "gigagan", _("GigaGAN (AuraSR-v2, 4x)"),
 )
+
+
+def gigagan_installed(weight_path):
+    # Same check as gigagan_run_ov.is_model_converted, which GIMP's Python cannot import.
+    model_dir = os.path.join(weight_path, "superresolution-ov", "gigagan-aurasr-v2")
+    return all(os.path.isfile(os.path.join(model_dir, f)) for f in ("gigagan.xml", "gigagan.bin"))
+
+
+def confirm_gigagan_download(parent):
+    message = Gtk.MessageDialog(
+        transient_for=parent,
+        modal=True,
+        message_type=Gtk.MessageType.QUESTION,
+        buttons=Gtk.ButtonsType.OK_CANCEL,
+        text=_("Download the GigaGAN model?"),
+    )
+    message.format_secondary_text(_(
+        "GigaGAN (AuraSR-v2) is not installed yet. About 2.4 GB will be downloaded from "
+        "Hugging Face and converted to OpenVINO. This only happens once and can take several minutes."
+    ))
+    response = message.run()
+    message.destroy()
+    return response == Gtk.ResponseType.OK
+
+
 class SRDialogResponse(IntEnum):
     RunInferenceComplete = 778
     ProgressUpdate = 779
@@ -132,11 +158,12 @@ class SRRunner:
             else:
                 creationflags = 0 # N/A on linux 
   
+            # Nothing reads the worker's output. Pipes that are never read fill up and stop the
+            # worker, which GigaGAN's first run (with download progress) would do.
             subprocess.call([python_path, plugin_path],
                         creationflags=creationflags, 
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
                         )
             data_output = self.load_inference_results(weight_path)
         except Exception as e:
@@ -307,6 +334,10 @@ def run(procedure, run_mode, image, layer, config, data):
                 scale = config.get_property("scale")
                 device_name = config.get_property("device_name")
                 model_name = config.get_property("model_name")
+
+                if model_name == "gigagan" and not gigagan_installed(config_path_output["weight_path"]) \
+                        and not confirm_gigagan_download(dialog):
+                    continue
                 
                 runner = SRRunner(procedure, image, layer, scale, device_name, model_name, progress_bar, config_path_output)
                 spinner.show()
@@ -367,7 +398,7 @@ class Superresolution(Gimp.PlugIn):
                                           "CPU",
                                           GObject.ParamFlags.READWRITE)
             procedure.add_string_argument("model_name",_("Model Name"),
-                                          "Model Name: 'esrgan', 'sr_1033'",
+                                          "Model Name: 'esrgan', 'sr_1033', 'sr_1032', 'gigagan'",
                                           "sr_1033",
                                            GObject.ParamFlags.READWRITE)
         return procedure
