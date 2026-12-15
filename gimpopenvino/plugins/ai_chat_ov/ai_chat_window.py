@@ -25,7 +25,8 @@ import gi
 
 gi.require_version("Gimp", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gimp, GLib, Gtk, Pango
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gimp, GLib, Gtk, Pango
 
 from tools.tools_utils import ChatOptionCache
 from tools.llm_model_manager import LLM_PRESETS, get_installed_llms
@@ -45,6 +46,7 @@ from tools.chat_actions_schema import (
     validate_action,
 )
 import chat_dispatch
+from chat_history import ChatHistory
 
 HOST = "127.0.0.1"
 HANDSHAKE_PORT = 65441
@@ -102,6 +104,8 @@ class AIChatWindow(Gtk.Window):
         self.chat_cache = ChatOptionCache(
             os.path.join(config_path_output["weight_path"], "..", "ai_chat_config.json")
         )
+        self.history = ChatHistory(os.path.join(config_path_output["weight_path"], "..", "ai_chat_history.json"))
+        self._showing_history = False
         self.server_process = None
         self.token = None
         self.attach_sock = None
@@ -188,6 +192,8 @@ class AIChatWindow(Gtk.Window):
         self.entry = Gtk.Entry()
         self.entry.set_placeholder_text("Ask for something, e.g. 'generate a blue car'...")
         self.entry.connect("activate", self._on_send_clicked)
+        self.entry.connect("key-press-event", self._on_entry_key_press)
+        self.entry.connect("changed", self._on_entry_changed)
         self.send_button = Gtk.Button(label="Send")
         self.send_button.connect("clicked", self._on_send_clicked)
         input_row.pack_start(self.entry, True, True, 0)
@@ -535,6 +541,29 @@ class AIChatWindow(Gtk.Window):
         self._result_threads = [t for t in getattr(self, "_result_threads", []) if t.is_alive()] + [thread]
         thread.start()
 
+    # ------------------------------------------------------------------ input history
+    def _on_entry_key_press(self, _entry, event):
+        """Up and Down step through earlier messages, as in a shell."""
+        if event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SHIFT_MASK):
+            return False
+        if event.keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+            text = self.history.previous(self.entry.get_text())
+        elif event.keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
+            text = self.history.next()
+        else:
+            return False
+        if text is not None:
+            self._showing_history = True
+            self.entry.set_text(text)
+            self._showing_history = False
+            self.entry.set_position(-1)
+        return True  # also keeps Up and Down from moving the focus out of the entry
+
+    def _on_entry_changed(self, _entry):
+        if not self._showing_history:
+            # Editing a recalled message makes it a new draft; Up starts again from the newest message.
+            self.history.reset()
+
     # ------------------------------------------------------------------ chat flow
     def _on_send_clicked(self, *_args):
         text = self.entry.get_text().strip()
@@ -551,6 +580,7 @@ class AIChatWindow(Gtk.Window):
             self._close_action()
             self._clear_pending()
             self._report_action_result("The user sent a new message instead of running this action.", False)
+        self.history.add(text)
         self.entry.set_text("")
         self._log("user", text)
         self._last_user_text = text
