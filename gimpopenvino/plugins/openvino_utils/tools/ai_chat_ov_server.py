@@ -10,11 +10,12 @@ a handshake port, then services requests on a second port until it receives
 "kill".
 
 Usage: ai_chat_ov_server.py local <model_dir> <device>
-       ai_chat_ov_server.py claude [<claude_model>]
 
-Secrets never travel on the command line (visible to every local user):
+Everything runs on this computer: the chat model is a local OpenVINO GenAI model and the server only
+listens on 127.0.0.1. It never contacts the internet.
+
+The token never travels on the command line (visible to every local user):
   GIMP_OV_CHAT_TOKEN  per-launch token required on every request (mandatory)
-  ANTHROPIC_API_KEY   Claude API key (claude backend only)
 """
 import hmac
 import os
@@ -30,7 +31,6 @@ import logging as log
 sys.path.extend([os.path.join(os.path.dirname(os.path.realpath(__file__)))])
 from chat_actions_schema import (
     ACTIONS,
-    build_claude_tools,
     build_local_json_schema,
     build_system_prompt,
     detect_conflict,
@@ -254,6 +254,11 @@ def attach_notes(result, text):
         if asked is not None and asked > 4:
             result.setdefault("params", {})["scale"] = 4
             notes.append(f"Note: super resolution supports 1x to 4x, so {asked}x was changed to 4x.")
+        # A model of the other kind is no use for this action: say so, instead of silently using another one.
+        if result.get("action") == "segment" and infer_sr_model(text):
+            notes.append(f"Note: {infer_sr_model(text)} is an upscaling model, so it can't segment. The segmentation model below is used.")
+        if result.get("action") == "super_resolution" and infer_seg_model(text):
+            notes.append(f"Note: {infer_seg_model(text)} is a segmentation model, so it can't upscale. The upscaling model below is used.")
         if notes:
             result["notes"] = notes
     return result
@@ -263,7 +268,6 @@ HANDSHAKE_PORT = 65441
 REQUEST_PORT = 65440
 MAX_MSG_BYTES = 1 << 20
 MAX_LOCAL_TURNS = 8
-MAX_CLAUDE_MESSAGES = 40
 ATTACH_TIMEOUT_S = 60
 
 log.basicConfig(format='[ %(levelname)s ] %(message)s', level=log.INFO, stream=sys.stdout)
@@ -508,9 +512,6 @@ class LocalBackend:
                     result["params"].pop(key, None)
         return attach_notes(result, text)
 
-    def record_action_result(self, text, is_error):
-        pass
-
     def _restart(self, keep_settings=False):
         try:
             self.pipe.finish_chat()
@@ -530,187 +531,11 @@ class LocalBackend:
             pass
 
 
-class ClaudeError(Exception):
-    """Errors whose message is safe and readable enough to show in the chat panel."""
-
-
-class ClaudeBackend:
-    API_BASE = "https://api.anthropic.com/v1"
-    API_VERSION = "2023-06-01"
-    SYSTEM_PROMPT = (
-        "You are an assistant embedded in a GIMP image-editing plugin. "
-        "Use the provided tools when the user's request maps to one of them; "
-        "call at most one tool per turn. Otherwise reply conversationally, and "
-        "ask a short clarifying question if the request is ambiguous."
-    )
-
-    def __init__(self, api_key, model):
-        if not api_key:
-            raise ClaudeError("No Claude API key. Add one in Settings or set ANTHROPIC_API_KEY.")
-        self.api_key = api_key
-        self.tools = build_claude_tools()
-        self.history = []
-        self.sticky = {}
-        self.pending_tool_use_ids = []
-        self.tool_results = {}
-        self.model = self._resolve_model(model)
-        log.info(f"Using Claude model {self.model}")
-
-    def _request(self, method, path, **kwargs):
-        import requests
-
-        headers = {
-            "x-api-key": self.api_key,
-            "anthropic-version": self.API_VERSION,
-            "content-type": "application/json",
-        }
-        try:
-            resp = requests.request(method, self.API_BASE + path, headers=headers, timeout=60, **kwargs)
-        except requests.RequestException as e:
-            raise ClaudeError(f"Could not reach the Claude API ({type(e).__name__}). Check network/proxy settings.")
-
-        if resp.status_code == 200:
-            return resp.json()
-
-        detail = ""
-        try:
-            detail = resp.json().get("error", {}).get("message", "")
-        except ValueError:
-            pass
-        code = resp.status_code
-        if code in (401, 403):
-            raise ClaudeError(f"Claude rejected the API key (HTTP {code}). Check it in Settings.")
-        if code == 429:
-            raise ClaudeError("Claude rate or credit limit reached (HTTP 429). Try again later.")
-        if code >= 500:
-            raise ClaudeError(f"Claude API is temporarily unavailable (HTTP {code}). Try again shortly.")
-        raise ClaudeError(f"Claude API error (HTTP {code}): {detail}")
-
-    def _resolve_model(self, model):
-        """Validates the key and picks a model; empty means the newest model the key can use."""
-        data = self._request("GET", "/models", params={"limit": 100})
-        ids = [m.get("id") for m in data.get("data", []) if m.get("id")]
-        if model:
-            if ids and model not in ids:
-                raise ClaudeError(
-                    f"Claude model '{model}' is not available to this API key. "
-                    f"Available: {', '.join(ids[:10])}"
-                )
-            return model
-        if not ids:
-            raise ClaudeError("No Claude models are available to this API key.")
-        return ids[0]
-
-    def record_action_result(self, text, is_error, tool_use_id=None):
-        # An id names the call the outcome belongs to; without one, it is the call still waiting for its result.
-        tool_use_id = tool_use_id or (self.pending_tool_use_ids[0] if self.pending_tool_use_ids else None)
-        if tool_use_id in self.pending_tool_use_ids:
-            self.tool_results[tool_use_id] = (text, is_error)
-
-    def _tool_result_blocks(self):
-        # The API rejects a turn that doesn't answer every tool_use from the previous assistant turn.
-        blocks = []
-        for tool_use_id in self.pending_tool_use_ids:
-            text, is_error = self.tool_results.get(tool_use_id, ("The user did not run this action.", False))
-            blocks.append(
-                {"type": "tool_result", "tool_use_id": tool_use_id, "content": text, "is_error": bool(is_error)}
-            )
-        return blocks
-
-    @staticmethod
-    def _is_plain_user_turn(msg):
-        if msg.get("role") != "user":
-            return False
-        content = msg.get("content")
-        return not (isinstance(content, list) and any(b.get("type") == "tool_result" for b in content))
-
-    def _trim_history(self):
-        while len(self.history) > MAX_CLAUDE_MESSAGES:
-            self.history.pop(0)
-            while self.history and not self._is_plain_user_turn(self.history[0]):
-                self.history.pop(0)
-
-    def chat(self, text):
-        self._trim_history()
-        self.history.append({"role": "user", "content": self._tool_result_blocks() + [{"type": "text", "text": text}]})
-        try:
-            data = self._request(
-                "POST",
-                "/messages",
-                json={
-                    "model": self.model,
-                    "max_tokens": 1024,
-                    "system": "\n\n".join(filter(None, (self.SYSTEM_PROMPT, model_context()))),
-                    "tools": self.tools,
-                    "tool_choice": {"type": "auto"},
-                    "messages": self.history,
-                },
-            )
-        except Exception:
-            self.history.pop()
-            raise
-
-        self.pending_tool_use_ids = []
-        self.tool_results = {}
-        content = data.get("content", [])
-        self.history.append({"role": "assistant", "content": content})
-
-        reply_text = "".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
-        tool_uses = [b for b in content if b.get("type") == "tool_use"]
-        if tool_uses:
-            self.pending_tool_use_ids = [b["id"] for b in tool_uses]
-            for extra in tool_uses[1:]:
-                self.tool_results[extra["id"]] = ("Skipped: only one action can run at a time.", True)
-            first = tool_uses[0]
-            params = dict(first.get("input")) if isinstance(first.get("input"), dict) else {}
-            # An install's 'model' is the install target, not a choice of image model, so nothing is remembered for it.
-            action_params = {} if first.get("name") == "install_model" else ACTIONS.get(first.get("name"), {}).get("params", {})
-            stated = stated_settings(text)
-            for key, value in stated.items():
-                if key in action_params:
-                    params[key] = value
-            if "device" not in stated:
-                params.pop("device", None)  # the LLM invents devices; only the user's words count
-            self.sticky.update({k: v for k, v in stated.items() if k in STICKY_SETTINGS and k in action_params})
-            for key in STICKY_SETTINGS:
-                if key in action_params:
-                    if key == "seg_model" and key not in stated:
-                        params.pop(key, None)
-                        if key in self.sticky:
-                            params[key] = self.sticky[key]
-                    elif params.get(key):
-                        self.sticky[key] = params[key]
-                    elif key in self.sticky:
-                        params[key] = self.sticky[key]
-            result = attach_notes(
-                resolve_conflict(
-                    {"type": "action", "action": first.get("name"), "params": params, "text": reply_text}, text
-                ),
-                text,
-            )
-            if result.get("type") == "action":
-                result["tool_use_id"] = first["id"]  # the outcome is reported against this call, whenever it arrives
-            return result
-
-        return {"type": "reply", "text": reply_text or "(no response)"}
-
-    def reset(self):
-        self.sticky = {}
-        self.history = []
-        self.pending_tool_use_ids = []
-        self.tool_results = {}
-
-    def shutdown(self):
-        pass
-
-
-def make_backend(backend_kind, args, api_key):
+def make_backend(backend_kind, args):
     if backend_kind == "local":
         model_dir = args[0] if args else ""
         device = args[1] if len(args) > 1 else "CPU"
         return LocalBackend(model_dir, device)
-    if backend_kind == "claude":
-        return ClaudeBackend(api_key, args[0] if args else "")
     raise ValueError(f"Unknown chat backend: {backend_kind}")
 
 
@@ -769,18 +594,11 @@ def handle_connection(conn, token, backend, init_error, backend_lock, attach_sta
                 try:
                     if msg_type == "chat":
                         result = backend.chat(str(req.get("text", "")))
-                    elif msg_type == "action_result":
-                        backend.record_action_result(
-                            str(req.get("text", "")), bool(req.get("is_error")), req.get("tool_use_id")
-                        )
-                        result = {"type": "ok"}
                     elif msg_type == "reset":
                         backend.reset()
                         result = {"type": "ok"}
                     else:
                         result = {"type": "error", "text": f"Unknown request type: {msg_type}"}
-                except ClaudeError as e:
-                    result = {"type": "error", "text": str(e)}
                 except Exception as e:
                     log.error(traceback.format_exc())
                     result = {"type": "error", "text": f"{type(e).__name__}: {e}"}
@@ -792,15 +610,10 @@ def start(backend_kind, args):
     if not token:
         log.error("GIMP_OV_CHAT_TOKEN is not set; refusing to start an unauthenticated server.")
         sys.exit(2)
-    api_key = os.environ.pop("ANTHROPIC_API_KEY", "")
 
     init_error = None
     try:
-        backend = make_backend(backend_kind, args, api_key)
-    except ClaudeError as e:
-        backend = None
-        init_error = str(e)
-        log.error(init_error)
+        backend = make_backend(backend_kind, args)
     except Exception as e:
         # Still signal Ready so the GIMP side doesn't hang; it reports init_error instead.
         backend = None

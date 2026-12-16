@@ -35,6 +35,7 @@ from tools.model_advice import format_advice, is_hardware_question, kinds_asked,
 from tools.docs_help import docs_answer, is_docs_question
 from tools.chat_actions_schema import (
     asks_for_uninstalled_models,
+    default_seg_model,
     describe_action,
     installed_inpaint_models,
     installed_sd_models,
@@ -217,7 +218,7 @@ class AIChatWindow(Gtk.Window):
         self.pending_box.hide()
         self._refresh_images()
 
-        self._log("system", "Welcome! Configure a backend in Settings, then start chatting.")
+        self._log("system", "Welcome! Choose a chat model in Settings, then start chatting. Everything runs on this computer.")
         self._maybe_autostart_backend()
 
     # ------------------------------------------------------------------ UI helpers
@@ -370,6 +371,11 @@ class AIChatWindow(Gtk.Window):
         self._set_status(status)
 
     def _set_pending(self, action, params):
+        if action == "segment" and not params.get("seg_model"):
+            # Name the model the card will use, instead of leaving it to the job to pick one later.
+            default = default_seg_model(installed_seg_models(self.config_path_output["weight_path"]))
+            if default:
+                params = dict(params, seg_model=default)
         self.pending_action = {"action": action, "params": params}
         self._update_pending_label()
         self.pending_box.set_no_show_all(False)
@@ -433,46 +439,26 @@ class AIChatWindow(Gtk.Window):
         return image, layers
 
     # ------------------------------------------------------------------ backend lifecycle
-    def _claude_api_key(self):
-        return self.chat_cache.get("claude_api_key") or os.environ.get("ANTHROPIC_API_KEY", "")
-
     def _maybe_autostart_backend(self):
-        backend = self.chat_cache.get("backend")
-        if backend == "local" and self.chat_cache.get("llm_model_dir"):
-            self._start_backend()
-        elif backend == "claude" and self._claude_api_key():
+        if self.chat_cache.get("llm_model_dir"):
             self._start_backend()
 
     def _start_backend(self):
         self._stop_backend()
-        backend = self.chat_cache.get("backend")
         python_path = self.config_path_output["python_path"]
         server_path = os.path.join(
             os.path.dirname(os.path.realpath(__file__)), "..", "openvino_utils", "tools", "ai_chat_ov_server.py"
         )
         token = secrets.token_hex(32)
         env = dict(os.environ)
-        env.pop("ANTHROPIC_API_KEY", None)
         env["GIMP_OV_CHAT_TOKEN"] = token
         env["GIMP_OV_WEIGHT_PATH"] = self.config_path_output["weight_path"]
 
-        if backend == "local":
-            model_dir = self.chat_cache.get("llm_model_dir")
-            if not model_dir:
-                self._log("system", "No local chat model installed yet. Open Settings to install one.")
-                return
-            args = [python_path, server_path, "local", model_dir, self.chat_cache.get("llm_device") or "CPU"]
-        elif backend == "claude":
-            api_key = self._claude_api_key()
-            if not api_key:
-                self._log("system", "No Claude API key set. Add one in Settings or set ANTHROPIC_API_KEY.")
-                return
-            env["ANTHROPIC_API_KEY"] = api_key
-            args = [python_path, server_path, "claude"]
-            if self.chat_cache.get("claude_model"):
-                args.append(self.chat_cache.get("claude_model"))
-        else:
+        model_dir = self.chat_cache.get("llm_model_dir")
+        if not model_dir:
+            self._log("system", "No chat model installed yet. Open Settings to install one.")
             return
+        args = [python_path, server_path, "local", model_dir, self.chat_cache.get("llm_device") or "CPU"]
 
         # Listen before spawning, otherwise a fast server can report Ready to nobody.
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -490,7 +476,7 @@ class AIChatWindow(Gtk.Window):
 
         self.server_process = proc
         self.token = token
-        self._set_status(f"Starting {backend} chat backend...")
+        self._set_status("Starting the chat model...")
         threading.Thread(target=self._wait_for_backend, args=(listener, proc, token), daemon=True).start()
 
     def _wait_for_backend(self, listener, proc, token):
@@ -537,7 +523,7 @@ class AIChatWindow(Gtk.Window):
             self._stop_backend()
             return False
         self.backend_ready = True
-        self._log("system", f"{self.chat_cache.get('backend').capitalize()} chat backend ready.")
+        self._log("system", "Chat model ready. It runs on this computer; nothing is sent anywhere.")
         return False
 
     def _stop_backend(self):
@@ -576,23 +562,6 @@ class AIChatWindow(Gtk.Window):
         if reply is None:
             raise RuntimeError("no response from chat backend")
         return reply
-
-    def _report_action_result(self, text, is_error):
-        # Claude requires the outcome of each proposed tool call before the next user turn. The call's id is taken
-        # now, so a later proposal can't be given this outcome; the next chat request waits for these to be sent.
-        tool_use_id = getattr(self, "_tool_use_id", None)
-
-        def worker():
-            try:
-                self._request(
-                    {"type": "action_result", "text": text, "is_error": is_error, "tool_use_id": tool_use_id}, timeout=10
-                )
-            except Exception:
-                pass
-
-        thread = threading.Thread(target=worker, daemon=True)
-        self._result_threads = [t for t in getattr(self, "_result_threads", []) if t.is_alive()] + [thread]
-        thread.start()
 
     # ------------------------------------------------------------------ input history
     def _on_entry_key_press(self, _entry, event):
@@ -635,13 +604,12 @@ class AIChatWindow(Gtk.Window):
                 print(f"AI Chat: could not search the documentation: {e}")
         answer_here = hardware_question or sr_models or seg_models or models_question or docs_reply
         if not answer_here and not self.backend_ready:
-            self._log("system", "No chat backend is running yet. Configure one in Settings.")
+            self._log("system", "The chat model is not running yet. Choose and install one in Settings.")
             return
         if self.pending_action:
             self._action_line("cancelled")
             self._close_action()
             self._clear_pending()
-            self._report_action_result("The user sent a new message instead of running this action.", False)
         self.history.add(text)
         self.entry.set_text("")
         self._log("user", text)
@@ -667,8 +635,6 @@ class AIChatWindow(Gtk.Window):
         self._set_busy(True, "Thinking...")
 
         def worker():
-            for earlier in list(getattr(self, "_result_threads", [])):
-                earlier.join(timeout=10)  # the previous action's outcome goes first
             try:
                 result = self._request({"type": "chat", "text": text})
             except Exception as e:
@@ -729,7 +695,6 @@ class AIChatWindow(Gtk.Window):
     def _on_chat_result(self, result):
         self._set_busy(False)
         rtype = result.get("type")
-        self._tool_use_id = result.get("tool_use_id") if rtype == "action" else None
         if rtype == "reply":
             self._log("assistant", result.get("text", ""))
         elif rtype == "action":
@@ -741,11 +706,9 @@ class AIChatWindow(Gtk.Window):
             if not ok:
                 if "'prompt'" in cleaned and "longer than" in cleaned:
                     self._log("error", f"Your prompt is too long: {cleaned} Shorten it and try again.")
-                    self._report_action_result(f"Invalid action parameters: {cleaned}", True)
                     return False
                 hint = " Tell me what to draw, e.g. 'generate a green car'." if "'prompt'" in cleaned else ""
                 self._log("error", f"The assistant proposed an invalid action: {cleaned}{hint}")
-                self._report_action_result(f"Invalid action parameters: {cleaned}", True)
                 return False
             repo = None
             if action == "install_model":
@@ -758,7 +721,6 @@ class AIChatWindow(Gtk.Window):
             error, model_note = (None, None) if action == "install_model" else self._resolve_requested_model(cleaned)
             if error:
                 self._log("error", error)
-                self._report_action_result(error, True)
                 return False
             self._set_pending(action, cleaned)
             if model_note:
@@ -791,7 +753,6 @@ class AIChatWindow(Gtk.Window):
         problem = error or chat_dispatch.inspection_problem(info)
         if problem:
             self._log("error", problem)
-            self._report_action_result(problem, True)
             return False
         self._set_pending(action, dict(params, inspect=info))
         return False
@@ -887,7 +848,6 @@ class AIChatWindow(Gtk.Window):
         self._action_line("done" if ok else "failed")
         self._close_action()
         self._log("result" if ok else "error", message, nested=True)
-        self._report_action_result(message, not ok)
 
     def _on_cancel_clicked(self, *_args):
         if self.busy:
@@ -895,7 +855,6 @@ class AIChatWindow(Gtk.Window):
         self._clear_pending()
         self._action_line("cancelled")
         self._close_action()
-        self._report_action_result("The user cancelled this action.", False)
 
     def _on_new_chat_clicked(self, *_args):
         if self.busy:
@@ -925,16 +884,7 @@ class AIChatWindow(Gtk.Window):
         grid = Gtk.Grid(row_spacing=8, column_spacing=8)
         box.add(grid)
 
-        backend_label = Gtk.Label(label="Backend")
-        backend_combo = Gtk.ComboBoxText()
-        backend_combo.append("local", "Local (OpenVINO GenAI)")
-        backend_combo.append("claude", "Claude (API key)")
-        backend_combo.set_active_id(self.chat_cache.get("backend", "local"))
-        grid.attach(backend_label, 0, 0, 1, 1)
-        grid.attach(backend_combo, 1, 0, 2, 1)
-
-        # -- local backend widgets
-        model_label = Gtk.Label(label="Local model")
+        model_label = Gtk.Label(label="Chat model")
         model_combo = Gtk.ComboBoxText()
         installed = get_installed_llms(self.config_path_output["weight_path"])
         installed_ids = {m["id"] for m in installed}
@@ -990,43 +940,14 @@ class AIChatWindow(Gtk.Window):
             device_combo.append(dev, dev)
         device_combo.set_active_id(self.chat_cache.get("llm_device", "CPU"))
 
-        grid.attach(model_label, 0, 1, 1, 1)
-        grid.attach(model_combo, 1, 1, 2, 1)
-        grid.attach(install_button, 1, 2, 2, 1)
-        grid.attach(device_label, 0, 3, 1, 1)
-        grid.attach(device_combo, 1, 3, 2, 1)
+        grid.attach(model_label, 0, 0, 1, 1)
+        grid.attach(model_combo, 1, 0, 2, 1)
+        grid.attach(install_button, 1, 1, 2, 1)
+        grid.attach(device_label, 0, 2, 1, 1)
+        grid.attach(device_combo, 1, 2, 2, 1)
         device_note = Gtk.Label(label="Stable Diffusion also uses the GPU; CPU is safest for the chat model.")
         device_note.set_xalign(0)
-        grid.attach(device_note, 0, 7, 3, 1)
-
-        # -- claude backend widgets
-        key_label = Gtk.Label(label="Claude API key")
-        key_entry = Gtk.Entry()
-        key_entry.set_visibility(False)
-        key_entry.set_text(self.chat_cache.get("claude_api_key", ""))
-        key_entry.set_placeholder_text("Empty: use ANTHROPIC_API_KEY")
-        claude_model_label = Gtk.Label(label="Claude model")
-        claude_model_entry = Gtk.Entry()
-        claude_model_entry.set_text(self.chat_cache.get("claude_model", ""))
-        claude_model_entry.set_placeholder_text("Empty: newest available")
-        key_note = Gtk.Label(label="A key saved here is stored in plain text (owner-only file).")
-        key_note.set_xalign(0)
-
-        grid.attach(key_label, 0, 4, 1, 1)
-        grid.attach(key_entry, 1, 4, 2, 1)
-        grid.attach(claude_model_label, 0, 5, 1, 1)
-        grid.attach(claude_model_entry, 1, 5, 2, 1)
-        grid.attach(key_note, 0, 6, 3, 1)
-
-        def update_visibility(*_args):
-            is_local = backend_combo.get_active_id() == "local"
-            for w in (model_label, model_combo, install_button, device_label, device_combo, device_note):
-                w.set_visible(is_local)
-            for w in (key_label, key_entry, claude_model_label, claude_model_entry, key_note):
-                w.set_visible(not is_local)
-
-        backend_combo.connect("changed", update_visibility)
-        update_visibility()
+        grid.attach(device_note, 0, 3, 3, 1)
 
         def on_install_clicked(_widget):
             model_id = model_combo.get_active_id()
@@ -1081,22 +1002,15 @@ class AIChatWindow(Gtk.Window):
         install_button.connect("clicked", on_install_clicked)
 
         box.show_all()
-        update_visibility()
         update_install_button()
 
         response = dialog.run()
         if response == Gtk.ResponseType.OK:
-            backend = backend_combo.get_active_id()
-            self.chat_cache.set("backend", backend)
-            if backend == "local":
-                model_id = model_combo.get_active_id()
-                installed_now = {m["id"]: m for m in get_installed_llms(self.config_path_output["weight_path"])}
-                if model_id in installed_now:
-                    self.chat_cache.set("llm_model_dir", installed_now[model_id]["path"])
-                self.chat_cache.set("llm_device", device_combo.get_active_id() or "CPU")
-            else:
-                self.chat_cache.set("claude_api_key", key_entry.get_text().strip())
-                self.chat_cache.set("claude_model", claude_model_entry.get_text().strip())
+            model_id = model_combo.get_active_id()
+            installed_now = {m["id"]: m for m in get_installed_llms(self.config_path_output["weight_path"])}
+            if model_id in installed_now:
+                self.chat_cache.set("llm_model_dir", installed_now[model_id]["path"])
+            self.chat_cache.set("llm_device", device_combo.get_active_id() or "CPU")
             self.chat_cache.save()
 
             self._start_backend()

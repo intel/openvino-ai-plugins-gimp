@@ -7,7 +7,7 @@ Shared action schema for the AI Chat plugin.
 This module has no GIMP/OpenVINO dependencies on purpose: it is imported both
 by the GIMP-side chat window (gimpopenvino/plugins/ai_chat_ov/) and by the
 venv-side chat server (ai_chat_ov_server.py) so that the local-LLM prompt and
-the Claude API "tools" definition are always built from one source of truth.
+the validation of its answers are always built from one source of truth.
 """
 
 import json
@@ -745,34 +745,6 @@ INTENT_SYSTEM_PROMPT = (
 def is_command_intent(raw):
     """True only when the intent step answered COMMAND; anything unclear is treated as a question (safe)."""
     return str(raw).strip().upper().startswith("COMMAND")
-
-
-def build_claude_tools():
-    """Claude Messages API `tools` parameter built from ACTIONS."""
-    tools = []
-    for name, spec in ACTIONS.items():
-        properties = {}
-        required = []
-        for pname, pspec in spec["params"].items():
-            prop = {"type": pspec["type"], "description": pspec.get("description", "")}
-            for key in ("enum", "minimum", "maximum"):
-                if key in pspec:
-                    prop[key] = pspec[key]
-            properties[pname] = prop
-            if pspec.get("required"):
-                required.append(pname)
-        tools.append(
-            {
-                "name": name,
-                "description": spec["description"],
-                "input_schema": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": required,
-                },
-            }
-        )
-    return tools
 
 
 _POWER_MODE_PATTERNS = (

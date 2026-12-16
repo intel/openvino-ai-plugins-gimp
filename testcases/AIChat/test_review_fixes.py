@@ -116,30 +116,6 @@ class ServerReuseTests(unittest.TestCase):
             self.assertFalse(self.job(None)._needs_launch())
 
 
-class ClaudeToolCallTests(unittest.TestCase):
-    def backend(self):
-        backend = server.ClaudeBackend.__new__(server.ClaudeBackend)
-        backend.pending_tool_use_ids = ["old", "other"]
-        backend.tool_results = {}
-        return backend
-
-    def test_an_outcome_goes_to_the_call_it_names(self):
-        backend = self.backend()
-        backend.record_action_result("done", False, "other")
-        self.assertEqual(backend.tool_results, {"other": ("done", False)})
-
-    def test_without_an_id_the_first_pending_call_gets_it(self):
-        backend = self.backend()
-        backend.record_action_result("done", True)
-        self.assertEqual(backend.tool_results, {"old": ("done", True)})
-
-    def test_a_late_outcome_for_an_old_call_is_dropped_not_given_to_the_new_one(self):
-        backend = self.backend()
-        backend.pending_tool_use_ids = ["new"]
-        backend.record_action_result("done", False, "old")
-        self.assertEqual(backend.tool_results, {})
-
-
 class StickySettingsTests(unittest.TestCase):
     def backend(self):
         backend = server.LocalBackend.__new__(server.LocalBackend)
@@ -166,6 +142,30 @@ class InstallTargetTests(unittest.TestCase):
         self.assertEqual((kind, found["kind"]), ("match", "super_resolution"))
         kind, found = resolve_install_target("OpenVINO/some-model-ov", [])
         self.assertEqual((kind, found["kind"]), ("match", "hf_repo"))
+
+
+class LocalOnlyTests(unittest.TestCase):
+    """The chat has no cloud backend: the model runs on this computer and nothing is sent anywhere."""
+
+    def test_the_server_has_no_cloud_backend(self):
+        self.assertFalse(hasattr(server, "ClaudeBackend"))
+        with self.assertRaises(ValueError):
+            server.make_backend("claude", [])
+
+    def test_settings_of_an_earlier_version_are_dropped_so_a_stored_key_is_not_kept(self):
+        import tempfile
+        from tools_utils import ChatOptionCache
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "ai_chat_config.json")
+            with open(path, "w") as file:
+                json.dump({"backend": "claude", "claude_api_key": "secret", "claude_model": "m", "llm_device": "GPU"}, file)
+            cache = ChatOptionCache(path)
+            cache.save()
+            with open(path) as file:
+                saved = json.load(file)
+        self.assertEqual(saved.get("llm_device"), "GPU")
+        self.assertFalse({"backend", "claude_api_key", "claude_model"} & set(saved))
 
 
 if __name__ == "__main__":

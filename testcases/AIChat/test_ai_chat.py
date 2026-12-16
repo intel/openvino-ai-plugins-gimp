@@ -21,7 +21,6 @@ import ai_chat_ov_server as server  # noqa: E402
 from chat_actions_schema import (  # noqa: E402
     MAX_PROMPT_CHARS,
     MAX_USER_PROMPT_CHARS,
-    build_claude_tools,
     build_local_json_schema,
     build_system_prompt,
     describe_action,
@@ -1004,13 +1003,6 @@ class SchemaTests(unittest.TestCase):
         reply = schema["anyOf"][-1]
         self.assertEqual(reply["required"], ["reply"])
 
-    def test_claude_tools(self):
-        tools = {t["name"]: t for t in build_claude_tools()}
-        self.assertEqual(set(tools), {"generate_image", "img2img", "inpaint", "super_resolution", "segment", "install_model"})
-        self.assertEqual(tools["generate_image"]["input_schema"]["required"], ["prompt"])
-        self.assertEqual(tools["install_model"]["input_schema"]["required"], ["model"])
-        self.assertEqual(tools["img2img"]["input_schema"]["properties"]["strength"]["maximum"], 1.0)
-
 
 class InstallModelTests(unittest.TestCase):
     INSTALLABLE = [
@@ -1331,79 +1323,6 @@ class ParseModelTextTests(unittest.TestCase):
 
     def test_unknown_action_is_reply(self):
         self.assertEqual(server.parse_model_text('{"action": "delete_all"}')["type"], "reply")
-
-
-class FakeClaude(server.ClaudeBackend):
-    """ClaudeBackend with the HTTP layer replaced by canned responses."""
-
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.sent = []
-        super().__init__("test-key", "claude-test")
-
-    def _request(self, method, path, **kwargs):
-        if path == "/models":
-            return {"data": [{"id": "claude-test"}]}
-        self.sent.append(json.loads(json.dumps(kwargs["json"]["messages"])))
-        return self.responses.pop(0)
-
-
-TOOL_USE = {"content": [{"type": "tool_use", "id": "tu_1", "name": "segment", "input": {}}]}
-TEXT = {"content": [{"type": "text", "text": "ok"}]}
-
-
-class ClaudeHistoryTests(unittest.TestCase):
-    def test_confirmed_action_result_is_sent(self):
-        claude = FakeClaude([TOOL_USE, TEXT])
-        self.assertEqual(claude.chat("segment this")["type"], "action")
-        claude.record_action_result("Segmentation overlay added.", False)
-        claude.chat("thanks")
-        first_block = claude.sent[1][-1]["content"][0]
-        self.assertEqual(first_block["type"], "tool_result")
-        self.assertEqual(first_block["tool_use_id"], "tu_1")
-        self.assertEqual(first_block["content"], "Segmentation overlay added.")
-
-    def test_installing_a_model_does_not_change_the_image_model(self):
-        install = {"content": [{"type": "tool_use", "id": "tu_9", "name": "install_model", "input": {"model": "sdxl turbo"}}]}
-        claude = FakeClaude([install])
-        claude.sticky = {"model": "sd_1.5_square_lcm"}
-        result = claude.chat("install stabilityai/sdxl-turbo")
-        self.assertEqual((result["action"], claude.sticky), ("install_model", {"model": "sd_1.5_square_lcm"}))
-
-    def test_unanswered_tool_use_still_gets_result(self):
-        claude = FakeClaude([TOOL_USE, TEXT])
-        claude.chat("segment this")
-        claude.chat("never mind")
-        first_block = claude.sent[1][-1]["content"][0]
-        self.assertEqual(first_block["type"], "tool_result")
-        self.assertEqual(first_block["tool_use_id"], "tu_1")
-
-    def test_failed_request_rolls_back_history(self):
-        claude = FakeClaude([])
-
-        def boom(*_a, **_k):
-            raise server.ClaudeError("down")
-
-        claude._request = boom
-        with self.assertRaises(server.ClaudeError):
-            claude.chat("hello")
-        self.assertEqual(claude.history, [])
-
-    def test_unknown_model_rejected(self):
-        class BadModel(FakeClaude):
-            def __init__(self):
-                self.responses, self.sent = [], []
-                server.ClaudeBackend.__init__(self, "k", "no-such-model")
-
-        with self.assertRaises(server.ClaudeError):
-            BadModel()
-
-    def test_trim_keeps_history_starting_with_plain_user_turn(self):
-        claude = FakeClaude([TOOL_USE, TEXT] * 30)
-        for i in range(60):
-            claude.chat(f"msg {i}")
-        self.assertLessEqual(len(claude.history), server.MAX_CLAUDE_MESSAGES + 2)
-        self.assertTrue(claude._is_plain_user_turn(claude.history[0]))
 
 
 if __name__ == "__main__":

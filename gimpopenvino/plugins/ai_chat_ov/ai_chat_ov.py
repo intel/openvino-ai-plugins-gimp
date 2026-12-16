@@ -6,7 +6,7 @@
 """
 Natural-language chat panel that drives the other OpenVINO-AI-Plugins
 (Stable Diffusion, Super Resolution, Image Segmentation) from plain
-English requests, using either a local OpenVINO GenAI LLM or Claude.
+English requests, using a local OpenVINO GenAI LLM. Nothing leaves this computer.
 """
 
 import gi
