@@ -29,10 +29,6 @@ LLM_PRESETS = {
         "name": "Qwen2.5 1.5B Instruct (INT4)",
         "repo_id": "OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov",
     },
-    "phi-3.5-mini-instruct-int4": {
-        "name": "Phi-3.5 mini Instruct (INT4)",
-        "repo_id": "OpenVINO/Phi-3.5-mini-instruct-int4-ov",
-    },
 }
 
 LLM_SUBDIR = os.path.join("llm-ov")

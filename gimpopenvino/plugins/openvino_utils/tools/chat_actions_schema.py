@@ -1014,7 +1014,7 @@ _NOT_INSTALLED_ASK = (
     r"\bnot\s+(?:yet\s+)?installed\b|\buninstalled\b|\bdownloadable\b|\binstallable\b|\bmissing\b"
     r"|\b(?:to|can|could|may|should)\s+(?:i\s+|we\s+)?(?:download|install)\b|\bavailable\s+(?:to|for)\s+(?:download|install)"
 )
-_NOT_SD_MODELS = r"\b(llm|chat\s+model|qwen|phi)\b"
+_NOT_SD_MODELS = r"\b(llm|chat\s+model|qwen)\b"
 _SR_MODEL_TOPIC = r"\b(?:super[\s-]*resolution|up[\s-]?scal(?:e|es|ed|ing))\b"
 _MODEL_INVENTORY_LEAD = (
     r"^\s*(?:(?:please\s+)?(?:what|which|list|show)\b|do\s+i\s+have\b"

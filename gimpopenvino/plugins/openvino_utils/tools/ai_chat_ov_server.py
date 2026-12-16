@@ -366,7 +366,7 @@ class LocalBackend:
             structured_config.structured_output_config = ov_genai.StructuredOutputConfig(
                 json_schema=build_local_json_schema()
             )
-            # Some tokenizers (e.g. Phi-3.5) only fail when the grammar is applied, so try it once here.
+            # Some tokenizers only fail when the grammar is applied, so try it once here.
             structured_config.max_new_tokens = 1
             self.pipe.generate("{", structured_config)
             structured_config.max_new_tokens = 512
