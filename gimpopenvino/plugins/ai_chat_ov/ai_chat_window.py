@@ -13,6 +13,7 @@ of parameters and close.
 """
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -25,14 +26,20 @@ import gi
 
 gi.require_version("Gimp", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gimp, GLib, Gtk, Pango
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gimp, GLib, Gtk, Pango
 
 from tools.tools_utils import ChatOptionCache
 from tools.llm_model_manager import LLM_PRESETS, get_installed_llms
+from tools.model_advice import format_advice, is_hardware_question, kinds_asked, models_named
+from tools.docs_help import docs_answer, is_docs_question
 from tools.chat_actions_schema import (
     asks_for_uninstalled_models,
     describe_action,
+    installed_inpaint_models,
     installed_sd_models,
+    installed_seg_models,
+    installed_sr_models,
     format_segmentation_models,
     format_super_resolution_models,
     is_models_question,
@@ -45,6 +52,11 @@ from tools.chat_actions_schema import (
     validate_action,
 )
 import chat_dispatch
+from plugin_utils import open_url
+from chat_history import ChatHistory
+
+# A web address in a chat message, without the punctuation that ends a sentence after it.
+_URL = re.compile(r"(https?://[^\s<>\"'()\[\]]+[^\s<>\"'()\[\].,;:!?])")
 
 HOST = "127.0.0.1"
 HANDSHAKE_PORT = 65441
@@ -102,6 +114,8 @@ class AIChatWindow(Gtk.Window):
         self.chat_cache = ChatOptionCache(
             os.path.join(config_path_output["weight_path"], "..", "ai_chat_config.json")
         )
+        self.history = ChatHistory(os.path.join(config_path_output["weight_path"], "..", "ai_chat_history.json"))
+        self._showing_history = False
         self.server_process = None
         self.token = None
         self.attach_sock = None
@@ -157,6 +171,9 @@ class AIChatWindow(Gtk.Window):
         self.log_view.set_bottom_margin(8)
         self.log_buffer = self.log_view.get_buffer()
         self._create_log_tags()
+        self.log_view.connect("button-release-event", self._on_log_clicked)
+        self.log_view.connect("motion-notify-event", self._on_log_motion)
+        self._over_link = False
         scroller.add(self.log_view)
         self._stick_to_bottom = True
         self._log_adjustment = scroller.get_vadjustment()
@@ -188,6 +205,8 @@ class AIChatWindow(Gtk.Window):
         self.entry = Gtk.Entry()
         self.entry.set_placeholder_text("Ask for something, e.g. 'generate a blue car'...")
         self.entry.connect("activate", self._on_send_clicked)
+        self.entry.connect("key-press-event", self._on_entry_key_press)
+        self.entry.connect("changed", self._on_entry_changed)
         self.send_button = Gtk.Button(label="Send")
         self.send_button.connect("clicked", self._on_send_clicked)
         input_row.pack_start(self.entry, True, True, 0)
@@ -216,6 +235,7 @@ class AIChatWindow(Gtk.Window):
         buf.create_tag("err_nested", foreground=red, left_margin=14, pixels_above_lines=2)
         buf.create_tag("detail", foreground=grey, scale=0.85, left_margin=14, pixels_above_lines=2)
         buf.create_tag("act", pixels_above_lines=10)
+        buf.create_tag("link", foreground="#3b82f6", underline=Pango.Underline.SINGLE)
         for status, colour in (
             ("proposed", "#d29922"),
             ("running", "#17a2b8"),
@@ -228,10 +248,49 @@ class AIChatWindow(Gtk.Window):
 
     def _append(self, text, *tags):
         buf = self.log_buffer
-        if tags:
-            buf.insert_with_tags_by_name(buf.get_end_iter(), text, *tags)
-        else:
-            buf.insert(buf.get_end_iter(), text)
+        # Web addresses become links: the "link" tag marks them, and a click opens the text it covers.
+        for i, part in enumerate(_URL.split(text)):
+            if not part:
+                continue
+            part_tags = tags + ("link",) if i % 2 else tags
+            if part_tags:
+                buf.insert_with_tags_by_name(buf.get_end_iter(), part, *part_tags)
+            else:
+                buf.insert(buf.get_end_iter(), part)
+
+    def _link_at(self, x, y):
+        """The web address under window position (x, y) in the chat log, or None."""
+        bx, by = self.log_view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
+        found = self.log_view.get_iter_at_location(bx, by)
+        it = found[1] if isinstance(found, tuple) else found
+        if not found or it is None:
+            return None
+        tag = self.log_buffer.get_tag_table().lookup("link")
+        if not it.has_tag(tag):
+            return None
+        start, end = it.copy(), it.copy()
+        if not start.starts_tag(tag):
+            start.backward_to_tag_toggle(tag)
+        if not end.ends_tag(tag):
+            end.forward_to_tag_toggle(tag)
+        return self.log_buffer.get_text(start, end, False)
+
+    def _on_log_clicked(self, _view, event):
+        if event.button != 1 or self.log_buffer.get_has_selection():
+            return False  # a drag that selected text is not a click on the link
+        url = self._link_at(event.x, event.y)
+        if url:
+            open_url(url, self)
+            return True
+        return False
+
+    def _on_log_motion(self, view, event):
+        over = self._link_at(event.x, event.y) is not None
+        if over != self._over_link:
+            self._over_link = over
+            cursor = Gdk.Cursor.new_from_name(view.get_display(), "pointer" if over else "text")
+            view.get_window(Gtk.TextWindowType.TEXT).set_cursor(cursor)
+        return False
 
     def _scroll_to_end(self):
         # Text layout is validated lazily, so the range can still grow; staying pinned makes the next range change follow it.
@@ -535,14 +594,46 @@ class AIChatWindow(Gtk.Window):
         self._result_threads = [t for t in getattr(self, "_result_threads", []) if t.is_alive()] + [thread]
         thread.start()
 
+    # ------------------------------------------------------------------ input history
+    def _on_entry_key_press(self, _entry, event):
+        """Up and Down step through earlier messages, as in a shell."""
+        if event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SHIFT_MASK):
+            return False
+        if event.keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+            text = self.history.previous(self.entry.get_text())
+        elif event.keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
+            text = self.history.next()
+        else:
+            return False
+        if text is not None:
+            self._showing_history = True
+            self.entry.set_text(text)
+            self._showing_history = False
+            self.entry.set_position(-1)
+        return True  # also keeps Up and Down from moving the focus out of the entry
+
+    def _on_entry_changed(self, _entry):
+        if not self._showing_history:
+            # Editing a recalled message makes it a new draft; Up starts again from the newest message.
+            self.history.reset()
+
     # ------------------------------------------------------------------ chat flow
     def _on_send_clicked(self, *_args):
         text = self.entry.get_text().strip()
         if not text or self.busy:
             return
-        sr_models = is_super_resolution_models_question(text)
-        seg_models = is_segmentation_models_question(text)
-        answer_here = sr_models or seg_models or is_models_question(text)
+        hardware_question = is_hardware_question(text)
+        sr_models = not hardware_question and is_super_resolution_models_question(text)
+        seg_models = not hardware_question and is_segmentation_models_question(text)
+        models_question = is_models_question(text)
+        # A how-to question is answered from the plug-ins' documentation when it covers it, else by the chat model.
+        docs_reply = None
+        if not (hardware_question or sr_models or seg_models or models_question) and is_docs_question(text):
+            try:
+                docs_reply = docs_answer(text)
+            except Exception as e:
+                print(f"AI Chat: could not search the documentation: {e}")
+        answer_here = hardware_question or sr_models or seg_models or models_question or docs_reply
         if not answer_here and not self.backend_ready:
             self._log("system", "No chat backend is running yet. Configure one in Settings.")
             return
@@ -551,14 +642,21 @@ class AIChatWindow(Gtk.Window):
             self._close_action()
             self._clear_pending()
             self._report_action_result("The user sent a new message instead of running this action.", False)
+        self.history.add(text)
         self.entry.set_text("")
         self._log("user", text)
         self._last_user_text = text
+        if hardware_question:
+            self._answer_hardware_question(text)
+            return
         if sr_models:
             self._log("assistant", format_super_resolution_models(self.config_path_output["weight_path"]))
             return
         if seg_models:
             self._log("assistant", format_segmentation_models(self.config_path_output["weight_path"]))
+            return
+        if docs_reply:
+            self._log("assistant", docs_reply)
             return
         if answer_here:
             # Answered from the installed-model list; a small local LLM gets this wrong.
@@ -578,6 +676,55 @@ class AIChatWindow(Gtk.Window):
             GLib.idle_add(self._on_chat_result, result)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _answer_hardware_question(self, text):
+        """'Which models suit my PC?': matches the models' needs against this computer, without the LLM."""
+        self._set_busy(True, "Checking this computer's hardware...")
+        weight_path = self.config_path_output["weight_path"]
+
+        def worker():
+            try:
+                hardware = self._detect_hardware()
+                installed = (
+                    installed_sd_models(weight_path) + installed_inpaint_models(weight_path)
+                    + installed_sr_models(weight_path) + installed_seg_models(weight_path)
+                    + [m["id"] for m in get_installed_llms(weight_path)]
+                )
+                role, answer = "assistant", format_advice(
+                    hardware, installed, model_ids=models_named(text), kinds=kinds_asked(text)
+                )
+            except Exception as e:
+                role, answer = "error", f"Could not check this computer's hardware: {e}"
+
+            def show():
+                self._set_busy(False)
+                self._log(role, answer)
+                return False
+
+            GLib.idle_add(show)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _detect_hardware(self):
+        """This computer's hardware, read once per chat window. OpenVINO isn't available in GIMP's Python, so the
+        plug-ins' own Python reads it."""
+        if getattr(self, "_hardware", None) is None:
+            script = os.path.join(
+                os.path.dirname(os.path.realpath(__file__)), "..", "openvino_utils", "tools", "model_advice.py"
+            )
+            proc = subprocess.run(
+                [self.config_path_output["python_path"], script],
+                capture_output=True, text=True, timeout=120,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            try:
+                hardware = json.loads(proc.stdout.strip().splitlines()[-1])
+            except (IndexError, ValueError):
+                raise RuntimeError((proc.stderr or proc.stdout).strip()[-500:] or f"exit code {proc.returncode}")
+            if "error" in hardware:
+                raise RuntimeError(hardware["error"])
+            self._hardware = hardware
+        return self._hardware
 
     def _on_chat_result(self, result):
         self._set_busy(False)
@@ -807,6 +954,36 @@ class AIChatWindow(Gtk.Window):
             model_combo.set_active_id(installed[0]["id"])
 
         install_button = Gtk.Button(label="Install selected model")
+        installing = {"id": None}  # the model being downloaded, if any
+
+        def update_install_button(*_args):
+            # The button only offers to install a model that isn't installed; installing again would download it again.
+            model_id = model_combo.get_active_id()
+            if installing["id"] is not None:
+                install_button.set_label("Installing...")
+                install_button.set_sensitive(False)
+            elif model_id in installed_ids:
+                install_button.set_label("Installed")
+                install_button.set_sensitive(False)
+            else:
+                install_button.set_label("Install selected model")
+                install_button.set_sensitive(model_id is not None)
+
+        def mark_installed(model_id):
+            installed_ids.add(model_id)
+            # Drop '(not installed)' from the model's entry, keeping its place and the selection.
+            active = model_combo.get_active_id()
+            entries = [(m["id"], m["name"]) for m in installed] + [
+                (pid, preset["name"] if pid in installed_ids else preset["name"] + " (not installed)")
+                for pid, preset in LLM_PRESETS.items()
+                if pid not in {m["id"] for m in installed}
+            ]
+            model_combo.remove_all()
+            for entry_id, name in entries:
+                model_combo.append(entry_id, name)
+            model_combo.set_active_id(active)
+
+        model_combo.connect("changed", update_install_button)
         device_label = Gtk.Label(label="Device")
         device_combo = Gtk.ComboBoxText()
         for dev in self.config_path_output.get("supported_devices") or ["CPU"]:
@@ -853,10 +1030,10 @@ class AIChatWindow(Gtk.Window):
 
         def on_install_clicked(_widget):
             model_id = model_combo.get_active_id()
-            if model_id is None:
+            if model_id is None or model_id in installed_ids or installing["id"] is not None:
                 return
-            install_button.set_sensitive(False)
-            install_button.set_label("Installing...")
+            installing["id"] = model_id
+            update_install_button()
 
             def do_install():
                 # Runs the actual download/convert in the gimpenv3 venv (it needs
@@ -890,8 +1067,14 @@ class AIChatWindow(Gtk.Window):
                     ok = False
                     GLib.idle_add(self._log, "system", f"LLM install failed: {e}")
 
-                GLib.idle_add(install_button.set_label, "Installed" if ok else "Install selected model")
-                GLib.idle_add(install_button.set_sensitive, True)
+                def finished():
+                    installing["id"] = None
+                    if ok:
+                        mark_installed(model_id)
+                    update_install_button()
+                    return False
+
+                GLib.idle_add(finished)
 
             threading.Thread(target=do_install, daemon=True).start()
 
@@ -899,6 +1082,7 @@ class AIChatWindow(Gtk.Window):
 
         box.show_all()
         update_visibility()
+        update_install_button()
 
         response = dialog.run()
         if response == Gtk.ResponseType.OK:
