@@ -30,10 +30,14 @@ from gi.repository import Gdk, Gimp, GLib, Gtk, Pango
 
 from tools.tools_utils import ChatOptionCache
 from tools.llm_model_manager import LLM_PRESETS, get_installed_llms
+from tools.model_advice import format_advice, is_hardware_question, kinds_asked, models_named
 from tools.chat_actions_schema import (
     asks_for_uninstalled_models,
     describe_action,
+    installed_inpaint_models,
     installed_sd_models,
+    installed_seg_models,
+    installed_sr_models,
     format_segmentation_models,
     format_super_resolution_models,
     is_models_question,
@@ -569,9 +573,10 @@ class AIChatWindow(Gtk.Window):
         text = self.entry.get_text().strip()
         if not text or self.busy:
             return
-        sr_models = is_super_resolution_models_question(text)
-        seg_models = is_segmentation_models_question(text)
-        answer_here = sr_models or seg_models or is_models_question(text)
+        hardware_question = is_hardware_question(text)
+        sr_models = not hardware_question and is_super_resolution_models_question(text)
+        seg_models = not hardware_question and is_segmentation_models_question(text)
+        answer_here = hardware_question or sr_models or seg_models or is_models_question(text)
         if not answer_here and not self.backend_ready:
             self._log("system", "No chat backend is running yet. Configure one in Settings.")
             return
@@ -584,6 +589,9 @@ class AIChatWindow(Gtk.Window):
         self.entry.set_text("")
         self._log("user", text)
         self._last_user_text = text
+        if hardware_question:
+            self._answer_hardware_question(text)
+            return
         if sr_models:
             self._log("assistant", format_super_resolution_models(self.config_path_output["weight_path"]))
             return
@@ -608,6 +616,55 @@ class AIChatWindow(Gtk.Window):
             GLib.idle_add(self._on_chat_result, result)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _answer_hardware_question(self, text):
+        """'Which models suit my PC?': matches the models' needs against this computer, without the LLM."""
+        self._set_busy(True, "Checking this computer's hardware...")
+        weight_path = self.config_path_output["weight_path"]
+
+        def worker():
+            try:
+                hardware = self._detect_hardware()
+                installed = (
+                    installed_sd_models(weight_path) + installed_inpaint_models(weight_path)
+                    + installed_sr_models(weight_path) + installed_seg_models(weight_path)
+                    + [m["id"] for m in get_installed_llms(weight_path)]
+                )
+                role, answer = "assistant", format_advice(
+                    hardware, installed, model_ids=models_named(text), kinds=kinds_asked(text)
+                )
+            except Exception as e:
+                role, answer = "error", f"Could not check this computer's hardware: {e}"
+
+            def show():
+                self._set_busy(False)
+                self._log(role, answer)
+                return False
+
+            GLib.idle_add(show)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _detect_hardware(self):
+        """This computer's hardware, read once per chat window. OpenVINO isn't available in GIMP's Python, so the
+        plug-ins' own Python reads it."""
+        if getattr(self, "_hardware", None) is None:
+            script = os.path.join(
+                os.path.dirname(os.path.realpath(__file__)), "..", "openvino_utils", "tools", "model_advice.py"
+            )
+            proc = subprocess.run(
+                [self.config_path_output["python_path"], script],
+                capture_output=True, text=True, timeout=120,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            try:
+                hardware = json.loads(proc.stdout.strip().splitlines()[-1])
+            except (IndexError, ValueError):
+                raise RuntimeError((proc.stderr or proc.stdout).strip()[-500:] or f"exit code {proc.returncode}")
+            if "error" in hardware:
+                raise RuntimeError(hardware["error"])
+            self._hardware = hardware
+        return self._hardware
 
     def _on_chat_result(self, result):
         self._set_busy(False)
