@@ -31,6 +31,7 @@ from gi.repository import Gdk, Gimp, GLib, Gtk, Pango
 from tools.tools_utils import ChatOptionCache
 from tools.llm_model_manager import LLM_PRESETS, get_installed_llms
 from tools.model_advice import format_advice, is_hardware_question, kinds_asked, models_named
+from tools.docs_help import docs_answer, is_docs_question
 from tools.chat_actions_schema import (
     asks_for_uninstalled_models,
     describe_action,
@@ -576,7 +577,15 @@ class AIChatWindow(Gtk.Window):
         hardware_question = is_hardware_question(text)
         sr_models = not hardware_question and is_super_resolution_models_question(text)
         seg_models = not hardware_question and is_segmentation_models_question(text)
-        answer_here = hardware_question or sr_models or seg_models or is_models_question(text)
+        models_question = is_models_question(text)
+        # A how-to question is answered from the plug-ins' documentation when it covers it, else by the chat model.
+        docs_reply = None
+        if not (hardware_question or sr_models or seg_models or models_question) and is_docs_question(text):
+            try:
+                docs_reply = docs_answer(text)
+            except Exception as e:
+                print(f"AI Chat: could not search the documentation: {e}")
+        answer_here = hardware_question or sr_models or seg_models or models_question or docs_reply
         if not answer_here and not self.backend_ready:
             self._log("system", "No chat backend is running yet. Configure one in Settings.")
             return
@@ -597,6 +606,9 @@ class AIChatWindow(Gtk.Window):
             return
         if seg_models:
             self._log("assistant", format_segmentation_models(self.config_path_output["weight_path"]))
+            return
+        if docs_reply:
+            self._log("assistant", docs_reply)
             return
         if answer_here:
             # Answered from the installed-model list; a small local LLM gets this wrong.
