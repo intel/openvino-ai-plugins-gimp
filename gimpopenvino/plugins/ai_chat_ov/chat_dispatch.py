@@ -32,6 +32,7 @@ from plugin_utils import save_image
 from tools import model_install_client as install_client
 from tools.chat_actions_schema import (
     INPAINT_MODELS,
+    SEG_MODELS,
     default_seg_model,
     fit_sd_size,
     chat_inpaint_models,
@@ -687,21 +688,26 @@ class _SegmentJob(_ScriptJob):
             request.update(points=self.points, labels=self.labels, box=self.box)
         return request
 
+    def used(self):
+        """' (SlimSAM-77 on CPU)': the model and device that did the work."""
+        name = SEG_MODELS.get(self.model, {}).get("name", self.model)
+        return f" ({name} on {self.ctx.device_for(self.params)})"
+
     def load_result(self, path):
         if not self.ctx.image.is_valid():
             _open_as_new_image(path, self.layer_name)
-            return "Target image was closed; segmentation opened as a new image."
+            return f"Target image was closed; segmentation opened as a new image{self.used()}."
         if self.mode == "everything":
             _add_png_as_layer(self.ctx.image, path, self.layer_name, opacity=60)
-            message = "Segmentation layer added with every object found."
+            message = f"Segmentation layer added with every object found{self.used()}."
             if self.params.get("object_hint"):
                 message += " To isolate one object, select it or mark it with a path, then ask again."
             return message
         if self.params.get("output") == "layer":
             _add_png_as_layer(self.ctx.image, path, self.layer_name)
-            return "Segmented object added as a cutout layer."
+            return f"Segmented object added as a cutout layer{self.used()}."
         _select_from_png(self.ctx.image, path, self.layer_name)
-        return "Segmented object selected and saved as an Image Segmentation channel."
+        return f"Segmented object selected and saved as an Image Segmentation channel{self.used()}."
 
 
 def _install_choices(entries, limit=8):
