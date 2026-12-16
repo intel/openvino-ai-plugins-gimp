@@ -837,6 +837,36 @@ class AIChatWindow(Gtk.Window):
             model_combo.set_active_id(installed[0]["id"])
 
         install_button = Gtk.Button(label="Install selected model")
+        installing = {"id": None}  # the model being downloaded, if any
+
+        def update_install_button(*_args):
+            # The button only offers to install a model that isn't installed; installing again would download it again.
+            model_id = model_combo.get_active_id()
+            if installing["id"] is not None:
+                install_button.set_label("Installing...")
+                install_button.set_sensitive(False)
+            elif model_id in installed_ids:
+                install_button.set_label("Installed")
+                install_button.set_sensitive(False)
+            else:
+                install_button.set_label("Install selected model")
+                install_button.set_sensitive(model_id is not None)
+
+        def mark_installed(model_id):
+            installed_ids.add(model_id)
+            # Drop '(not installed)' from the model's entry, keeping its place and the selection.
+            active = model_combo.get_active_id()
+            entries = [(m["id"], m["name"]) for m in installed] + [
+                (pid, preset["name"] if pid in installed_ids else preset["name"] + " (not installed)")
+                for pid, preset in LLM_PRESETS.items()
+                if pid not in {m["id"] for m in installed}
+            ]
+            model_combo.remove_all()
+            for entry_id, name in entries:
+                model_combo.append(entry_id, name)
+            model_combo.set_active_id(active)
+
+        model_combo.connect("changed", update_install_button)
         device_label = Gtk.Label(label="Device")
         device_combo = Gtk.ComboBoxText()
         for dev in self.config_path_output.get("supported_devices") or ["CPU"]:
@@ -883,10 +913,10 @@ class AIChatWindow(Gtk.Window):
 
         def on_install_clicked(_widget):
             model_id = model_combo.get_active_id()
-            if model_id is None:
+            if model_id is None or model_id in installed_ids or installing["id"] is not None:
                 return
-            install_button.set_sensitive(False)
-            install_button.set_label("Installing...")
+            installing["id"] = model_id
+            update_install_button()
 
             def do_install():
                 # Runs the actual download/convert in the gimpenv3 venv (it needs
@@ -920,8 +950,14 @@ class AIChatWindow(Gtk.Window):
                     ok = False
                     GLib.idle_add(self._log, "system", f"LLM install failed: {e}")
 
-                GLib.idle_add(install_button.set_label, "Installed" if ok else "Install selected model")
-                GLib.idle_add(install_button.set_sensitive, True)
+                def finished():
+                    installing["id"] = None
+                    if ok:
+                        mark_installed(model_id)
+                    update_install_button()
+                    return False
+
+                GLib.idle_add(finished)
 
             threading.Thread(target=do_install, daemon=True).start()
 
@@ -929,6 +965,7 @@ class AIChatWindow(Gtk.Window):
 
         box.show_all()
         update_visibility()
+        update_install_button()
 
         response = dialog.run()
         if response == Gtk.ResponseType.OK:
