@@ -61,6 +61,14 @@ class TableTests(unittest.TestCase):
             self.assertIn(req["cpu"], (advice.CPU_OK, advice.CPU_SLOW, advice.CPU_VERY_SLOW), model_id)
             self.assertGreater(req["memory_gb"], 0, model_id)
 
+    def test_every_picture_model_has_a_quality_rating(self):
+        for model_id, req in advice.REQUIREMENTS.items():
+            rated = req["kind"] in ("image", "inpainting", "super_resolution")
+            self.assertEqual(model_id in advice.QUALITY, rated, model_id)
+        for model_id, (tier, looks) in advice.QUALITY.items():
+            self.assertIn(tier, advice.QUALITY_TITLES, model_id)
+            self.assertTrue(looks, model_id)
+
 
 class AssessTests(unittest.TestCase):
     def test_integrated_gpu_with_plenty_of_memory(self):
@@ -115,6 +123,33 @@ class FormatTests(unittest.TestCase):
         self.assertIn("Super resolution", text)
         self.assertNotIn("Image generation", text)
 
+    def test_quality_best_first(self):
+        text = advice.format_advice(LUNAR_LAKE, kinds=["super_resolution"])
+        self.assertIn("Output quality, best first:", text)
+        self.assertLess(text.index("Very high: GigaGAN"), text.index("Good: ESRGAN"))
+        self.assertLess(text.index("Good: ESRGAN"), text.index("Basic: sr_1033"))
+        self.assertIn("Best quality that runs well here: GigaGAN (AuraSR-v2), not installed yet.", text)
+        self.assertIn("Quality ratings are a general guide", text)
+
+    def test_no_quality_where_output_is_not_a_picture(self):
+        text = advice.format_advice(LUNAR_LAKE, kinds=["segmentation", "chat"])
+        self.assertNotIn("quality", text.lower())
+
+    def test_best_quality_here_only_counts_good_fits(self):
+        # Z-Image-Turbo is rated highest but is too big for 8 GB; nothing very high fits there.
+        results = {m: advice.assess(m, SMALL_DESKTOP) for m in advice.REQUIREMENTS}
+        images = [m for m, r in advice.REQUIREMENTS.items() if r["kind"] == "image"]
+        best = advice.best_quality_here(images, results)
+        self.assertIsNotNone(best)
+        self.assertEqual(results[best][0], advice.GOOD)
+        self.assertNotEqual(advice.QUALITY[best][0], advice.VERY_HIGH)
+
+    def test_best_quality_here_prefers_an_installed_model_on_a_tie(self):
+        results = {m: advice.assess(m, LUNAR_LAKE) for m in advice.REQUIREMENTS}
+        images = [m for m, r in advice.REQUIREMENTS.items() if r["kind"] == "image"]
+        self.assertEqual(advice.best_quality_here(images, results), "qwen_image")
+        self.assertEqual(advice.best_quality_here(images, results, installed={"qwen_image_2_1"}), "qwen_image_2_1")
+
     def test_names_the_gpu_when_there_are_several(self):
         self.assertIn("Intel Arc A770M (GPU.1)", advice.format_advice(GAMING_LAPTOP, kinds=["image"]))
 
@@ -131,6 +166,12 @@ class QuestionTests(unittest.TestCase):
         "suggest a model for this pc",
         "what hardware do I have?",
         "Which upscaling models run best on my GPU?",
+        "which model makes the best images?",
+        "what is the best quality upscaler?",
+        "compare the inpainting models",
+        "how good is flux fill?",
+        "is z image better than qwen image?",
+        "what model should I use to upscale?",
     )
     NOT_QUESTIONS = (
         "upscale this on my GPU",
@@ -143,6 +184,11 @@ class QuestionTests(unittest.TestCase):
         "install sdxl turbo",
         "which models can I download?",
         "generate a picture of my computer running",
+        "generate the best image you can",
+        "can you upscale with the best model?",
+        "is my image good?",
+        "how good is this picture?",
+        "is it better to use the gpu?",
     )
 
     def test_questions(self):
@@ -161,6 +207,10 @@ class QuestionTests(unittest.TestCase):
     def test_kinds_asked(self):
         self.assertEqual(advice.kinds_asked("which upscaling models suit my pc?"), ["super_resolution"])
         self.assertEqual(advice.kinds_asked("which models suit my pc?"), list(advice.KINDS))
+        # A question about quality, naming no kind, is about the models that make pictures.
+        self.assertEqual(
+            advice.kinds_asked("which model makes the best images?"), ["image", "inpainting", "super_resolution"]
+        )
 
 
 if __name__ == "__main__":

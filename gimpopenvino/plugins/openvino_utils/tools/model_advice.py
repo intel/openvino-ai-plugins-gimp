@@ -84,6 +84,36 @@ REQUIREMENTS = {
     "qwen2.5-1.5b-instruct-int4": dict(kind="chat", name="Qwen2.5 1.5B Instruct", memory_gb=2, cpu=CPU_OK, npu=None),
 }
 
+# How good the output looks, for the kinds where that differs between models: a rating from QUALITY_TITLES and
+# what the pictures are like. From the models' published results and common experience, not from a measurement.
+BASIC, GOOD_QUALITY, HIGH, VERY_HIGH = 1, 2, 3, 4
+QUALITY_TITLES = {VERY_HIGH: "Very high", HIGH: "High", GOOD_QUALITY: "Good", BASIC: "Basic"}
+QUALITY = {
+    # -- image generation
+    "sd_1.5_square": (BASIC, "512x512; soft detail, often gets hands and text wrong"),
+    "sd_1.5_square_int8": (BASIC, "like SD 1.5 FP16, with a little less fine detail"),
+    "sd_1.5_square_fp8": (BASIC, "like SD 1.5 FP16, with a little less fine detail"),
+    "sd_1.5_square_lcm": (BASIC, "512x512 in 4 steps; good for quick drafts, less detail than SD 1.5"),
+    "sdxl_turbo_square": (GOOD_QUALITY, "512x512 in 1-2 steps; clean but simple pictures, good for trying ideas"),
+    "sdxl_base_1.0_square": (HIGH, "1024x1024; detailed, good at photos and art styles, weak at text"),
+    "sd_3.5_med_turbo_square": (GOOD_QUALITY, "follows prompts better than SDXL and can write short words"),
+    "sd_3.0_med_diffuser_square": (GOOD_QUALITY, "follows prompts closely and writes short text; bodies can come out wrong"),
+    "flux_1_schnell_int4": (HIGH, "sharp, follows long prompts well and writes short text, in 4 steps"),
+    "flux_2_klein_4b": (HIGH, "sharp and follows prompts well, in 4 steps"),
+    "qwen_image": (VERY_HIGH, "the best at text in pictures and at busy scenes; 50 steps, so slow"),
+    "qwen_image_2_1": (VERY_HIGH, "Qwen-Image's strengths in fewer steps"),
+    "z_image_turbo": (VERY_HIGH, "1024x1024, very photorealistic, writes English and Chinese text, in 9 steps"),
+    # -- inpainting
+    "sd_1.5_inpainting": (BASIC, "fine for small fixes; large areas can look soft or not match"),
+    "sdxl_inpainting": (GOOD_QUALITY, "blends larger areas in more convincingly"),
+    "flux_1_fill_dev": (VERY_HIGH, "the most seamless fills, matching light and detail; slow"),
+    # -- super resolution
+    "sr_1033": (BASIC, "a little sharper than plain resizing"),
+    "sr_1032": (BASIC, "a little sharper than plain resizing"),
+    "esrgan": (GOOD_QUALITY, "sharp edges and less noise; photos can look a little painted"),
+    "gigagan": (VERY_HIGH, "adds realistic fine detail; the slowest"),
+}
+
 # How people name a model in a question, beyond its id and name. The longest match wins.
 _ALIASES = {
     "sd_1.5_square": r"\b(?:sd|stable[\s-]*diffusion)[\s_-]*1\.?5\b",
@@ -129,6 +159,15 @@ _HARDWARE_QUESTIONS = (
     r"^\s*what(?:'s|\s+is|\s+are)?\s+(?:my|this)\s+(?:hardware|specs?|machine|computer|pc|system)\b",
     r"^\s*what\s+hardware\b",
 )
+# "which model makes the best images?", "what's the best quality upscaler?", "compare the inpainting models"
+_MODEL_WORD = r"\b(?:models?|upscalers?|upscaling|inpainting|super[\s-]*resolution|image[\s-]*generation)\b"
+_BETTER = r"\b(?:best|better|highest|nicest|sharpest|top|quality|realistic|detailed)\b"
+_QUALITY_QUESTIONS = (
+    rf"^\s*(?:which|what)\b.*(?:{_MODEL_WORD}.*{_BETTER}|{_BETTER}.*{_MODEL_WORD})",
+    rf"^\s*how\s+(?:good|well)\b.*{_MODEL_WORD}",
+    rf"^\s*(?:which|what)\b.*{_MODEL_WORD}.*\bshould\s+i\s+(?:use|pick|choose|install)\b",
+    rf"^\s*(?:please\s+)?compare\b.*{_MODEL_WORD}",
+)
 # A request with a device in it ("can you upscale this on my GPU?") asks for an action, not for advice.
 _REQUEST = r"^\s*(?:please\s+)?(?:can|could|would|will)\s+you\b"
 _DOING = (
@@ -137,9 +176,26 @@ _DOING = (
 )
 
 
-def is_hardware_question(text):
-    """Whether `text` asks which models suit this computer, or what its hardware is."""
+def is_quality_question(text):
+    """Whether `text` asks which models give the best-looking results."""
     lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if re.search(_REQUEST, lowered):
+        return False
+    if any(re.search(p, lowered) for p in _QUALITY_QUESTIONS):
+        return True
+    # "how good is flux fill?", "is z image better than qwen image?"
+    return bool(
+        re.search(r"^\s*(?:how\s+good|how\s+well|(?:is|are)\b.*\b(?:better|best|good|nicer|sharper)\b)", lowered)
+        and models_named(lowered)
+    )
+
+
+def is_hardware_question(text):
+    """Whether `text` asks which models suit this computer, what its hardware is, or which models look best.
+    All three get the same answer: each model's fit here, and for pictures, its quality."""
+    lowered = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    if is_quality_question(lowered):
+        return True
     if re.search(_REQUEST, lowered) or not any(re.search(p, lowered) for p in _HARDWARE_QUESTIONS):
         return False
     # "can I upscale on my gpu?" is a request too; "which upscaling models run well on my gpu?" is a question.
@@ -179,6 +235,9 @@ def kinds_asked(text):
         kinds.append("segmentation")
     if re.search(r"\b(?:chat|llm|language)\b", lowered):
         kinds.append("chat")
+    if not kinds and is_quality_question(text):
+        # Quality is rated only where the output is a picture.
+        return [kind for kind in KINDS if any(QUALITY.get(m) and r["kind"] == kind for m, r in REQUIREMENTS.items())]
     return kinds or list(KINDS)
 
 
@@ -312,6 +371,33 @@ def describe_hardware(hardware):
     return "; ".join(parts)
 
 
+def best_quality_here(model_ids, results, installed=()):
+    """The best-looking model among `model_ids` that is a good fit here; installed ones first on a tie."""
+    fits = [m for m in model_ids if m in QUALITY and results[m][0] == GOOD]
+    if not fits:
+        return None
+    return max(fits, key=lambda m: (QUALITY[m][0], m in installed, -model_ids.index(m)))
+
+
+def _quality_lines(model_ids, results, installed):
+    rated = [m for m in model_ids if m in QUALITY]
+    if not rated:
+        return []
+    lines = ["- Output quality, best first:"]
+    for tier in sorted(QUALITY_TITLES, reverse=True):
+        ids = [m for m in rated if QUALITY[m][0] == tier]
+        if ids:
+            lines.append(
+                f"  - {QUALITY_TITLES[tier]}: "
+                + "; ".join(f"{REQUIREMENTS[m]['name']} ({QUALITY[m][1]})" for m in ids) + "."
+            )
+    best = best_quality_here(model_ids, results, installed)
+    if best and len(rated) > 1:
+        note = "" if best in installed else ", not installed yet"
+        lines.append(f"- Best quality that runs well here: {REQUIREMENTS[best]['name']}{note}.")
+    return lines
+
+
 def format_advice(hardware, installed=(), model_ids=None, kinds=KINDS):
     """The chat's answer. `installed` marks models already installed; `model_ids` limits it to named models."""
     installed = set(installed)
@@ -346,11 +432,14 @@ def format_advice(hardware, installed=(), model_ids=None, kinds=KINDS):
                 "- Can also use the NPU, in the Image Generation power modes (slower, but uses less power): "
                 + ", ".join(REQUIREMENTS[m]["name"] for m in npu) + "."
             )
+        lines.extend(_quality_lines(models, results, installed))
         lines.append("")
     lines.append(
         "Memory figures are estimates. Bigger images need more memory and time, and models running at the same "
         "time add up."
     )
+    if any(m in QUALITY for m in chosen):
+        lines.append("Quality ratings are a general guide; how a picture turns out also depends on the prompt and settings.")
     return "\n".join(lines)
 
 
