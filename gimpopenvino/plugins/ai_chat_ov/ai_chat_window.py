@@ -13,6 +13,7 @@ of parameters and close.
 """
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -51,7 +52,11 @@ from tools.chat_actions_schema import (
     validate_action,
 )
 import chat_dispatch
+from plugin_utils import open_url
 from chat_history import ChatHistory
+
+# A web address in a chat message, without the punctuation that ends a sentence after it.
+_URL = re.compile(r"(https?://[^\s<>\"'()\[\]]+[^\s<>\"'()\[\].,;:!?])")
 
 HOST = "127.0.0.1"
 HANDSHAKE_PORT = 65441
@@ -166,6 +171,9 @@ class AIChatWindow(Gtk.Window):
         self.log_view.set_bottom_margin(8)
         self.log_buffer = self.log_view.get_buffer()
         self._create_log_tags()
+        self.log_view.connect("button-release-event", self._on_log_clicked)
+        self.log_view.connect("motion-notify-event", self._on_log_motion)
+        self._over_link = False
         scroller.add(self.log_view)
         self._stick_to_bottom = True
         self._log_adjustment = scroller.get_vadjustment()
@@ -227,6 +235,7 @@ class AIChatWindow(Gtk.Window):
         buf.create_tag("err_nested", foreground=red, left_margin=14, pixels_above_lines=2)
         buf.create_tag("detail", foreground=grey, scale=0.85, left_margin=14, pixels_above_lines=2)
         buf.create_tag("act", pixels_above_lines=10)
+        buf.create_tag("link", foreground="#3b82f6", underline=Pango.Underline.SINGLE)
         for status, colour in (
             ("proposed", "#d29922"),
             ("running", "#17a2b8"),
@@ -239,10 +248,49 @@ class AIChatWindow(Gtk.Window):
 
     def _append(self, text, *tags):
         buf = self.log_buffer
-        if tags:
-            buf.insert_with_tags_by_name(buf.get_end_iter(), text, *tags)
-        else:
-            buf.insert(buf.get_end_iter(), text)
+        # Web addresses become links: the "link" tag marks them, and a click opens the text it covers.
+        for i, part in enumerate(_URL.split(text)):
+            if not part:
+                continue
+            part_tags = tags + ("link",) if i % 2 else tags
+            if part_tags:
+                buf.insert_with_tags_by_name(buf.get_end_iter(), part, *part_tags)
+            else:
+                buf.insert(buf.get_end_iter(), part)
+
+    def _link_at(self, x, y):
+        """The web address under window position (x, y) in the chat log, or None."""
+        bx, by = self.log_view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
+        found = self.log_view.get_iter_at_location(bx, by)
+        it = found[1] if isinstance(found, tuple) else found
+        if not found or it is None:
+            return None
+        tag = self.log_buffer.get_tag_table().lookup("link")
+        if not it.has_tag(tag):
+            return None
+        start, end = it.copy(), it.copy()
+        if not start.starts_tag(tag):
+            start.backward_to_tag_toggle(tag)
+        if not end.ends_tag(tag):
+            end.forward_to_tag_toggle(tag)
+        return self.log_buffer.get_text(start, end, False)
+
+    def _on_log_clicked(self, _view, event):
+        if event.button != 1 or self.log_buffer.get_has_selection():
+            return False  # a drag that selected text is not a click on the link
+        url = self._link_at(event.x, event.y)
+        if url:
+            open_url(url, self)
+            return True
+        return False
+
+    def _on_log_motion(self, view, event):
+        over = self._link_at(event.x, event.y) is not None
+        if over != self._over_link:
+            self._over_link = over
+            cursor = Gdk.Cursor.new_from_name(view.get_display(), "pointer" if over else "text")
+            view.get_window(Gtk.TextWindowType.TEXT).set_cursor(cursor)
+        return False
 
     def _scroll_to_end(self):
         # Text layout is validated lazily, so the range can still grow; staying pinned makes the next range change follow it.
