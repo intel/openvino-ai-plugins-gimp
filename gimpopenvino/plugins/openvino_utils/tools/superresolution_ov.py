@@ -49,6 +49,10 @@ def get_sr(img,s, model_name="sr_1033", weight_path=None,device="CPU"):
         out = cv2.merge([output_list[0], output_list[1], output_list[2]], 3)
         out = cv2.resize(out, (0, 0), fx=s / 2, fy=s / 2)
 
+    elif model_name == "sr_1032":
+        # 1032 upscales 4x (1033 upscales 3x), so it has its own weights and its own scale factor.
+        out = run(img, os.path.join(weight_path, "superresolution-ov", "single-image-super-resolution-1032.xml"), device, model_name)
+        out = cv2.resize(out, (0, 0), fx=s / 4, fy=s / 4)
     else:
         out = run(img, os.path.join(weight_path, "superresolution-ov", "single-image-super-resolution-1033.xml"), device, model_name)
         out = cv2.resize(out, (0, 0), fx=s / 3, fy=s / 3)
