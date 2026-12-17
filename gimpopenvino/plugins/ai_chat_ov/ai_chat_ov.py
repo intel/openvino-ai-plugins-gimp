@@ -68,7 +68,7 @@ class AIChat(Gimp.PlugIn):
                 globals()["__doc__"],
                 name,
             )
-            procedure.set_menu_label(N_("AI Chat"))
+            procedure.set_menu_label(N_("AI Chat (Experimental)"))
             procedure.set_attribution("Arisha Kumar", "OpenVINO-AI-Plugins", "2026")
             procedure.add_menu_path("<Image>/Layer/OpenVINO-AI-Plugins/")
             procedure.set_sensitivity_mask(Gimp.ProcedureSensitivityMask.ALWAYS)

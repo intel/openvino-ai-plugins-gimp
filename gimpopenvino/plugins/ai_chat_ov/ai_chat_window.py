@@ -107,7 +107,7 @@ def chat_server_running():
 
 class AIChatWindow(Gtk.Window):
     def __init__(self, image, config_path_output):
-        Gtk.Window.__init__(self, title="AI Chat")
+        Gtk.Window.__init__(self, title="AI Chat (Experimental)")
         self.set_default_size(480, 600)
 
         self.launch_image_id = image.get_id() if image is not None else None
@@ -137,7 +137,7 @@ class AIChatWindow(Gtk.Window):
         self.add(root)
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        title = Gtk.Label(label="<b>AI Chat</b>")
+        title = Gtk.Label(label="<b>AI Chat</b> <i>(Experimental)</i>")
         title.set_use_markup(True)
         title.set_xalign(0)
         new_chat_button = Gtk.Button(label="New chat")
