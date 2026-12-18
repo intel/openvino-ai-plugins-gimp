@@ -125,7 +125,7 @@ plugin_src="$(gimpenv3/bin/python3 -I -c 'import os, gimpopenvino; print(os.path
 echo "Installing plugin in $PLUGIN_DIR"
 # The old Semantic Segmentation plugin was replaced by Image Segmentation (sam_ov); remove a stale copy.
 rm -rf "$PLUGIN_DIR/semseg_ov"
-for d in openvino_utils sam_ov stable_diffusion_ov superresolution_ov fastsd_ov; do
+for d in openvino_utils sam_ov stable_diffusion_ov superresolution_ov fastsd_ov ai_chat_ov; do
     mkdir -p "$PLUGIN_DIR/$d"
     rsync -a "$plugin_src/$d" "$PLUGIN_DIR/." || fail "Could not copy the $d plugin to $PLUGIN_DIR"
 done
