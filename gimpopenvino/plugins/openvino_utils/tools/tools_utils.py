@@ -157,6 +157,49 @@ class SDOptionCache:
             print(f"Error writing to {self.cache_path}: {e}")
 
 
+class ChatOptionCache:
+    """Persists AI Chat settings (local model and device)."""
+
+    def __init__(self, config_path):
+        self.default_options = dict(
+            llm_model_dir="",
+            llm_device="CPU",
+        )
+        self.cache_path = config_path
+        self.options = self.default_options.copy()
+        self.load()
+
+    def load(self):
+        try:
+            if os.path.exists(self.cache_path):
+                with open(self.cache_path, "r") as file:
+                    self.options.update(json.load(file))
+            # Settings of an earlier version that could use a cloud model: drop them, so a stored key is not kept.
+            for old_key in ("backend", "claude_api_key", "claude_model"):
+                self.options.pop(old_key, None)
+        except (FileNotFoundError, json.JSONDecodeError) as e:
+            print(f"Error loading {self.cache_path}: {e}. Using default options.")
+
+    def get(self, key, default=None):
+        return self.options.get(key, default)
+
+    def set(self, key, value):
+        if key not in self.default_options:
+            raise KeyError(f"'{key}' is not a valid option key.")
+        self.options[key] = value
+
+    def save(self):
+        try:
+            # Keep it readable by the owner only (no-op on Windows ACLs).
+            fd = os.open(self.cache_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as file:
+                json.dump(self.options, file, indent=4)
+            if os.name == "posix":
+                os.chmod(self.cache_path, 0o600)
+        except IOError as e:
+            print(f"Error writing to {self.cache_path}: {e}")
+
+
 if __name__ == "__main__":
     wgt = get_weight_path()
 

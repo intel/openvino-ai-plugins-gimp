@@ -1,4 +1,5 @@
 from setuptools import setup, find_packages
+from setuptools.command.build_py import build_py
 import os
 from pathlib import Path
 import re
@@ -60,6 +61,26 @@ def get_plugin_version(file_dir=None):
 
 plugin_version = get_plugin_version(this_dir)
 
+# The user documentation, which AI Chat answers how-to questions from (openvino_utils/tools/docs_help.py).
+USER_DOCS = ["README.md"] + [
+    f"Docs/{name}" for name in ("GIMP_ImageGeneration_Usage.md", "stable-diffusion-v3.md",
+                                "linux_install_guide.md", "user_guide_for_windows_users.md")
+]
+
+
+class build_py_with_docs(build_py):
+    """Copies the user documentation into openvino_utils/docs, so it is installed with the plug-ins."""
+
+    def run(self):
+        super().run()
+        target = os.path.join(self.build_lib, "gimpopenvino", "plugins", "openvino_utils", "docs")
+        self.mkpath(target)
+        for doc in USER_DOCS:
+            source = this_dir.joinpath(doc)
+            if source.is_file():
+                self.copy_file(str(source), os.path.join(target, source.name))
+
+
 setup(
     name="gimpopenvino",  # Required
     version=plugin_version,  # Required
@@ -84,6 +105,7 @@ setup(
     packages=find_packages(),
     python_requires=">=3.10",
     include_package_data=True,
+    cmdclass={"build_py": build_py_with_docs},
     install_requires=[
         "numpy",
         "scipy",

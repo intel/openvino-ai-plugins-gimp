@@ -34,6 +34,7 @@
     * rupeshs/flux2-klein-4b-int4-ov
     * rupeshs/flux3-image-klein-int4-ov
     * rupeshs/iris-3b-int8-ov
+5. [AI Chat](#openvino-ai-chat-plugin) (experimental): type what you want and it runs Image Generation, Super Resolution or Image Segmentation
 
 # Objectives
 1. Provides a set of OpenVINO™ based plugins that add AI features to GIMP. 
@@ -195,6 +196,41 @@ To remove a model from the list click "Delete" next to it. This does not delete 
 - Models must be in OpenVINO format. Use [lcm-openvino-converter](https://github.com/rupeshs/lcm-openvino-converter) to merge LCM and convert your model.
 - For SDXL models, the model folder name must contain `xl`, for example `my-sdxl-lcm-ov`.
 
+
+### OpenVINO™ AI Chat Plugin
+> ⚠️ **Experimental.** AI Chat is a new feature. It uses a small language model that can misread a request, and it has only been tested on Windows 11 with GIMP 3.2. Check the card before you click **Run**, and expect behavior and settings to change. Feedback and bug reports are welcome.
+
+**Layer → OpenVINO-AI-Plugins → AI Chat (Experimental)** opens a chat window. Instead of opening a plugin dialog and setting its options, you type what you want, for example `generate a watercolor fox in a forest, use LCM, seed 42` or `upscale this 2x on the GPU`. A small language model works out which plugin to run and with which settings, then shows what it will do as a card. Click **Run** to start it; nothing runs, and no model is downloaded, before you confirm. AI Chat works with the **Image Generation**, **Super Resolution** and **Image Segmentation** plugins; the FastSD plugin is not available from chat. Everything runs on your computer.
+
+The first time the chat opens, it downloads its language model (Qwen2.5 1.5B, INT4) if it is missing.
+
+**What you can ask for**
+
+| You say | What runs |
+| --- | --- |
+| `generate a dog on a bench` | Image Generation, text to image, with any installed model. Settings such as `use sdxl turbo`, `20 steps`, `seed 42` or `1024x1024` are read from the sentence. The result opens as a new image |
+| `make this look like a painting` | Image Generation, image to image, on the selected layer |
+| `inpaint the selection with a red door` | Inpainting (SD 1.5, SDXL or FLUX.1 Fill). The selection is the mask, and the result is added as a new top layer |
+| `upscale this 2x on the GPU` | Super Resolution with any installed model, including GigaGAN. The result opens as a new image |
+| `segment this image`, `cut out the dog as a layer` | Image Segmentation. Your selection or path is the hint, and the result is a selection or a layer |
+| `install sdxl turbo`, `install gigagan`, `install slimsam` | Downloads and installs a model, with progress shown in the chat. You can keep chatting while it downloads |
+| `what models do I have?`, `which models suit my PC?` | Lists the installed models, or advises which models your CPU, GPU, NPU and memory can run. Nothing is run |
+| `how do I update the plugins?` | Answers from this README and the user guides, with a link to the section |
+
+For Super Resolution and Image Segmentation you can add `on the CPU`, `on the GPU` or `on the NPU`; CPU is the default. For Image Generation the power mode decides the devices. The model, power mode, upscaling model and segmentation model you pick are remembered for the rest of the chat; steps, seed, size and device apply to one request only. If the model you ask for is missing, the chat lists what is installed.
+
+**Using the window**
+- **Target image** - the target dropdown in the chat window picks the image the action works on. GIMP does not tell plugins which image is active, so choose it here. New images appear in the list.
+- **Up / Down** in the message box step through earlier messages, as in a shell. The history is kept between sessions.
+- **New chat** clears the conversation and the remembered settings.
+- **Settings** picks the chat model and the device it runs on. The button next to the model reads **Installed** or **Install selected model**.
+
+**Your messages stay on your computer.** The chat model is a small OpenVINO GenAI model that runs in a separate process on your computer. There is no cloud service and no API key: your messages and images are never sent anywhere. The only downloads are the models themselves (from Hugging Face), and only after you confirm them.
+
+**Limits**
+- Tested on Windows 11 with GIMP 3.2. The chat model is small, so unusual wording may be misread; check the card before you click **Run**.
+- One action runs at a time. FastSD and ControlNet are not available from chat, and Stable Diffusion cannot be pointed at a device from chat.
+- Hardware advice uses estimated memory needs, not measurements.
 
 # Acknowledgements
 * Plugin architecture inspired from GIMP-ML - https://github.com/kritiksoman/GIMP-ML/tree/GIMP3-ML
