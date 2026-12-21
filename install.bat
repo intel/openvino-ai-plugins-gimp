@@ -85,15 +85,22 @@ for /f "tokens=1" %%v in ('py -0p 2^>nul ^| findstr /r "^ *-V:3\."') do (
     )
 )
 endlocal & set "PY_BEST_VER=%PY_BEST_VER%"
-if not defined PY_BEST_VER (
-    echo No supported Python installation ^(below 3.15^) found via the py launcher.
-    echo Install Python 3.12 or 3.14 and ensure it is registered with the py launcher.
+set "PY_CMD="
+if defined PY_BEST_VER (
+    set "PY_CMD=py -%PY_BEST_VER%"
+) else (
+    REM No py launcher (e.g. pyenv-win): use the python on PATH, if it is supported
+    call :find_path_python
+)
+if not defined PY_CMD (
+    echo No supported Python installation ^(below 3.15^) found via the py launcher or on PATH.
+    echo Install Python 3.12 or 3.14 and ensure it is registered with the py launcher or on PATH.
     exit /b 1
 )
 echo Using Python %PY_BEST_VER% for the virtual environment.
 
 REM Create a virtual environment
-call py -%PY_BEST_VER% -m venv gimpenv3 || (set "FAIL_MSG=Could not create the Python virtual environment gimpenv3" & goto fail)
+call %PY_CMD% -m venv gimpenv3 || (set "FAIL_MSG=Could not create the Python virtual environment gimpenv3" & goto fail)
 
 if not exist "gimpenv3\Scripts\activate.bat" (set "FAIL_MSG=Could not find gimpenv3\Scripts\activate.bat" & goto fail)
 call "gimpenv3\Scripts\activate"
@@ -155,6 +162,20 @@ for %%p in ("%ProgramFiles%\GIMP 3\bin" "%LOCALAPPDATA%\Programs\GIMP 3\bin") do
     for %%f in ("%%~p\gimp-3.*.exe") do call :check_gimp_exe "%%~nf"
 )
 for /f "usebackq delims=" %%v in (`powershell -NoProfile -NonInteractive -Command "Get-AppxPackage -Name 'GIMP.*' | ForEach-Object { $v = [version]$_.Version; 'gimp-' + $v.Major + '.' + $v.Minor }" 2^>nul`) do call :check_gimp_exe "%%v"
+goto :eof
+
+REM Set PY_CMD and PY_BEST_VER from the python on PATH if it is Python 3 below 3.15.
+REM "call" is needed because pyenv-win's python is a .bat shim.
+:find_path_python
+set "PY_PATH_VER="
+for /f "tokens=2" %%v in ('call python --version 2^>nul') do set "PY_PATH_VER=%%v"
+if not defined PY_PATH_VER goto :eof
+for /f "tokens=1,2 delims=." %%a in ("%PY_PATH_VER%") do (
+    if "%%a"=="3" if %%b LSS 15 (
+        set "PY_CMD=python"
+        set "PY_BEST_VER=%PY_PATH_VER%"
+    )
+)
 goto :eof
 
 :check_gimp_exe
