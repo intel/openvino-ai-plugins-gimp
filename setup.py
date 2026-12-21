@@ -123,6 +123,7 @@ setup(
         "controlnet-aux>=0.0.6",
         "openvino>=2026.5",
         "openvino-genai>=2026.5",
+        "torch<2.16.0",
         "protobuf",
         "psutil",
         "matplotlib",
