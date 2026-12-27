@@ -106,9 +106,12 @@ if not exist "gimpenv3\Scripts\activate.bat" (set "FAIL_MSG=Could not find gimpe
 call "gimpenv3\Scripts\activate"
 set VENV_ACTIVE=1
 
-REM Install required packages
-pip install wmi || (set "FAIL_MSG=Could not install the wmi Python package" & goto fail)
-pip install "%~dp0\." || (set "FAIL_MSG=Could not install the openvino-ai-plugins-gimp Python package" & goto fail)
+REM Install required packages. constraints.txt pins every package to a tested version,
+REM so a new release upstream cannot break a fresh install.
+pip install -c "%~dp0constraints.txt" wmi || (set "FAIL_MSG=Could not install the wmi Python package" & goto fail)
+REM torch and torchvision come first, alone, from the PyTorch CPU index, matching constraints.txt.
+pip install -c "%~dp0constraints.txt" --index-url https://download.pytorch.org/whl/cpu --no-deps torch torchvision || (set "FAIL_MSG=Could not install the CPU build of PyTorch" & goto fail)
+pip install -c "%~dp0constraints.txt" "%~dp0\." || (set "FAIL_MSG=Could not install the openvino-ai-plugins-gimp Python package" & goto fail)
 
 REM post install steps:
 python -c "from gimpopenvino import install_utils; install_utils.complete_install(repo_weights_dir=r'%script_dir%\weights')" || (set "FAIL_MSG=Post-installation setup failed" & goto fail)

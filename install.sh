@@ -106,7 +106,13 @@ source gimpenv3/bin/activate || fail "Could not activate the virtual environment
 
 # Upgrade pip and install required packages
 pip3 install --upgrade pip || fail "Could not upgrade pip"
-pip3 install "$script_dir/." || fail "Could not install the openvino-ai-plugins-gimp Python package"
+# constraints.txt pins every package to a tested version, so a new release upstream
+# cannot break a fresh install. Regenerate it with scripts/update_constraints.sh.
+# torch and torchvision come first, alone, from the PyTorch CPU index: PyPI's Linux
+# build pulls in ~4 GB of NVIDIA CUDA libraries that these plugins never use.
+pip3 install -c "$script_dir/constraints.txt" --index-url https://download.pytorch.org/whl/cpu --no-deps torch torchvision \
+    || fail "Could not install the CPU build of PyTorch"
+pip3 install -c "$script_dir/constraints.txt" "$script_dir/." || fail "Could not install the openvino-ai-plugins-gimp Python package"
 
 # post installation steps
 python3 -c "from gimpopenvino import install_utils; install_utils.complete_install(repo_weights_dir=r'${script_dir}/weights')" || fail "Post-installation setup failed"

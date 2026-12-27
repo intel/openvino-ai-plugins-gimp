@@ -1,6 +1,6 @@
 # OpenVINO™ AI Plugins for GIMP [![Mentioned in Awesome OpenVINO](https://awesome.re/mentioned-badge-flat.svg)](https://github.com/openvinotoolkit/awesome-openvino)
 
-<br>Dedicated for GIMP 3 (3.0 or newer, tested with 3.2), Python 3.10 - 3.14 and OpenVINO™.<br> :star: :star: :star: :star: are welcome.<br>
+<br>Dedicated for GIMP 3 (3.0 or newer, tested with 3.2), Python 3.11 - 3.14 and OpenVINO™.<br> :star: :star: :star: :star: are welcome.<br>
 
 ## Current list of plugins:
 1. Super-Resolution 

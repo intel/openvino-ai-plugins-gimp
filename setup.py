@@ -94,7 +94,6 @@ setup(
     classifiers=[
         "Intended Audience :: Developers",
         "Topic :: Software Development :: Build Tools",
-        "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
         "Programming Language :: Python :: 3.13",
@@ -103,9 +102,12 @@ setup(
     ],
     keywords="openvino gimp ai plugins",
     packages=find_packages(),
-    python_requires=">=3.10",
+    # The pinned optimum-intel commit needs Python 3.11 or newer.
+    python_requires=">=3.11",
     include_package_data=True,
     cmdclass={"build_py": build_py_with_docs},
+    # Ranges here say what the code works with. install.sh and install.bat also apply
+    # constraints.txt, the exact tested versions; update it with scripts/update_constraints.sh.
     install_requires=[
         "numpy",
         "scipy",

@@ -21,7 +21,7 @@ The plugins run inside GIMP (the host application) on the CPU. Model inference i
   - Intel® NPU driver (for NPU execution): Use the most recent driver you have available. 
 - Software and Package:
   - git
-  - python 3.10-3.14
+  - python 3.11-3.14
   - VC runtime
   - GIMP 3.0 or newer, e.g. [GIMP 3.2.8](https://download.gimp.org/gimp/v3.2/windows/gimp-3.2.8-setup.exe)
   - [GIMP AI plugins with OpenVINO™ Backend](https://github.com/intel/openvino-ai-plugins-gimp) from Github.
