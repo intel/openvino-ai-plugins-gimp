@@ -124,11 +124,7 @@ class StickySettingsTests(unittest.TestCase):
         backend._start_chat = mock.Mock()
         return backend
 
-    def test_automatic_context_rotation_keeps_the_chosen_settings(self):
-        backend = self.backend()
-        backend._restart(keep_settings=True)
-        self.assertEqual(backend.sticky["model"], "sdxl_turbo_square")
-        backend._start_chat.assert_called_once()
+    # Rotation keeping the settings is tested in test_chat_history.py.
 
     def test_new_chat_forgets_them(self):
         backend = self.backend()

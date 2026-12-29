@@ -268,6 +268,7 @@ HANDSHAKE_PORT = 65441
 REQUEST_PORT = 65440
 MAX_MSG_BYTES = 1 << 20
 MAX_LOCAL_TURNS = 8
+KEEP_MESSAGES = 4  # when the context is trimmed, the last two exchanges are kept
 ATTACH_TIMEOUT_S = 60
 
 log.basicConfig(format='[ %(levelname)s ] %(message)s', level=log.INFO, stream=sys.stdout)
@@ -372,7 +373,7 @@ class LocalBackend:
             )
             # Some tokenizers only fail when the grammar is applied, so try it once here.
             structured_config.max_new_tokens = 1
-            self.pipe.generate("{", structured_config)
+            self._complete(self._history_of(user="{"), structured_config)
             structured_config.max_new_tokens = 512
             self.config = structured_config
             self.structured = True
@@ -400,49 +401,71 @@ class LocalBackend:
         self.plain_config = self._make_plain_config()
         self.config = self.plain_config
 
+    @staticmethod
+    def _history_of(system=None, user=None, messages=()):
+        """A ChatHistory made of an optional system prompt, earlier messages and an optional last user message."""
+        import openvino_genai as ov_genai
+
+        items = ([{"role": "system", "content": system}] if system else []) + list(messages)
+        if user is not None:
+            items.append({"role": "user", "content": user})
+        return ov_genai.ChatHistory(items)
+
     def _start_chat(self):
+        # The conversation lives in this history, not in the pipeline, so the intent and question steps (which have
+        # their own histories) never disturb it.
         self.turns = 0
-        self.pipe.start_chat(build_system_prompt(model_context()))
+        self.history = self._history_of(system=build_system_prompt(model_context()))
+
+    def _complete(self, history, config):
+        result = self.pipe.generate(history, config)
+        texts = getattr(result, "texts", None)
+        return str(texts[0] if texts else result)
 
     def _generate(self, text):
+        self.history.append({"role": "user", "content": text})
         try:
-            return str(self.pipe.generate(text, self.config))
+            try:
+                answer = self._complete(self.history, self.config)
+            except Exception:
+                if not self.structured:
+                    raise
+                # e.g. a device/plugin that can't apply the grammar - degrade instead of failing every turn.
+                log.warning("Structured generation failed; falling back to prompt-only JSON.\n" + traceback.format_exc())
+                self.structured = False
+                self._reload_pipeline()  # also switches to the plain config
+                answer = self._complete(self.history, self.config)
         except Exception:
-            if not self.structured:
-                raise
-            # e.g. a device/plugin that can't apply the grammar - degrade instead of failing every turn.
-            log.warning("Structured generation failed; falling back to prompt-only JSON.\n" + traceback.format_exc())
-            self.structured = False
-            self.config = self.plain_config
-            self._reload_pipeline()
-            self._start_chat()
-            return str(self.pipe.generate(text, self.config))
+            self.history.pop()  # the message that failed is not part of the conversation
+            raise
+        self.history.append({"role": "assistant", "content": answer})
+        return answer
+
+    def _trim_history(self):
+        """After MAX_LOCAL_TURNS: a fresh system prompt (the installed models may have changed) and the last exchanges."""
+        recent = [m for m in self.history.get_messages() if m.get("role") != "system"][-KEEP_MESSAGES:]
+        while recent and recent[0].get("role") != "user":
+            recent.pop(0)
+        self.history = self._history_of(system=build_system_prompt(model_context()), messages=recent)
+        self.turns = 0
 
     def _is_command(self, text):
         # Models without a grammar read any mention of a task as an order, so ask for the intent alone first.
-        # Runs in its own chat session, so the conversation restarts afterwards.
+        # It has its own history, so the conversation is untouched.
         config = self.pipe.get_generation_config()
         config.max_new_tokens = 4
         config.do_sample = False
         try:
-            self.pipe.finish_chat()
-        except Exception:
-            pass
-        self.pipe.start_chat(INTENT_SYSTEM_PROMPT)
-        try:
-            return is_command_intent(self.pipe.generate(text, config))
+            return is_command_intent(self._complete(self._history_of(INTENT_SYSTEM_PROMPT, text), config))
         except Exception:
             log.warning("Intent step failed; treating the message as a command.\n" + traceback.format_exc())
             return True
-        finally:
-            self.pipe.finish_chat()
-            self._start_chat()
 
     def chat(self, text):
         if not self.structured and not is_polite_request(text) and not self._is_command(text):
             return self._answer_question(text)
         if self.turns >= MAX_LOCAL_TURNS:
-            self._restart(keep_settings=True)  # only a fresh context: the chosen models and power mode stay
+            self._trim_history()  # the chosen models and power mode stay, and so do the last exchanges
         raw = self._generate(text)
         self.turns += 1
         if not self.structured and extract_json_object(raw) is None:
@@ -464,24 +487,15 @@ class LocalBackend:
         return parse_model_text(self._generate(hinted_text))
 
     def _ask_plain(self, text):
-        # Own plain-text session: after a few action turns the conversation pulls every message towards an action.
-        # Like the intent step, this restarts the conversation afterwards.
+        # Own history: after a few action turns the conversation pulls every message towards an action.
         config = self.pipe.get_generation_config()
         config.max_new_tokens = 160
         config.do_sample = False
         try:
-            self.pipe.finish_chat()
-        except Exception:
-            pass
-        self.pipe.start_chat(QUESTION_SYSTEM_PROMPT + model_context())
-        try:
-            answer = str(self.pipe.generate(text, config)).strip()
+            answer = self._complete(self._history_of(QUESTION_SYSTEM_PROMPT + model_context(), text), config).strip()
         except Exception:
             log.warning("Answering the question failed.\n" + traceback.format_exc())
             return None
-        finally:
-            self.pipe.finish_chat()
-            self._start_chat()
         return {"type": "reply", "text": answer} if answer and not leaks_protocol(answer) and extract_json_object(answer) is None else None
 
     def _apply_user_settings(self, result, text):
@@ -512,23 +526,12 @@ class LocalBackend:
                     result["params"].pop(key, None)
         return attach_notes(result, text)
 
-    def _restart(self, keep_settings=False):
-        try:
-            self.pipe.finish_chat()
-        except Exception:
-            pass
-        if not keep_settings:
-            self.sticky = {}
+    def reset(self):
+        self.sticky = {}
         self._start_chat()
 
-    def reset(self):
-        self._restart()
-
     def shutdown(self):
-        try:
-            self.pipe.finish_chat()
-        except Exception:
-            pass
+        pass
 
 
 def make_backend(backend_kind, args):
